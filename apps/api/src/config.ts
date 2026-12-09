@@ -30,7 +30,8 @@ if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(supabaseUrl)) {
 
 export const config = {
   env: process.env.NODE_ENV ?? 'development',
-  port: Number(process.env.API_PORT ?? 4000),
+  // Railway (and most hosts) provide PORT; API_PORT is the local/Docker setting.
+  port: Number(process.env.PORT ?? process.env.API_PORT ?? 4000),
   databaseUrl,
   sessionSecret: required('SESSION_SECRET', 'dev-only-session-secret-change-me-32chars!!'),
   cookieSecure: process.env.COOKIE_SECURE === 'true',
