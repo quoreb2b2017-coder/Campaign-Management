@@ -2,10 +2,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * The browser only ever talks to this origin; /api/v1 is proxied to the NestJS API.
- * On Vercel set API_INTERNAL_URL to the API project's URL, e.g. https://leadsmatics-api.vercel.app
+ * The browser only ever talks to this origin. /api/v1/* is forwarded to the NestJS API by
+ * src/app/api/v1/[...path]/route.ts, which reads API_INTERNAL_URL at request time (no rebuild needed).
  */
-const API_URL = (process.env.API_INTERNAL_URL ?? 'http://localhost:4000').replace(/\/+$/, '');
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -15,9 +14,6 @@ const nextConfig = {
   outputFileTracingRoot: path.join(path.dirname(fileURLToPath(import.meta.url)), '../../'),
   poweredByHeader: false,
   transpilePackages: ['@leadsmatics/contracts'],
-  async rewrites() {
-    return [{ source: '/api/v1/:path*', destination: `${API_URL}/api/v1/:path*` }];
-  },
   async headers() {
     return [
       {

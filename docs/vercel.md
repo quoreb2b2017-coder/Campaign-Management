@@ -44,6 +44,10 @@ Add another project from the same repo → **Root Directory: `apps/web`**.
 |---|---|
 | `API_INTERNAL_URL` | the API project URL, e.g. `https://leadsmatics-api.vercel.app` (no trailing slash) |
 
+`/api/v1/*` on the web site is forwarded to that URL by `apps/web/src/app/api/v1/[...path]/route.ts`. If sign-in
+shows "The web app does not know where the API is" or "No Leadsmatics API answered at …", the variable is missing
+or points to the wrong project: fix it under Settings → Environment Variables and **redeploy** the web project.
+
 Deploy and open the web URL. Sign in with `SEED_ADMIN_EMAIL` and the seed password. Change it later in Profile; admins set other users' passwords in Administration → Users.
 
 ## Tables and the first admin
