@@ -1,0 +1,9 @@
+# Install with: crontab -e   (as the deploy user, from the Leadsmatics install directory /opt/leadsmatics)
+# Weekly full, daily differential, incrementals every 4 hours. WAL is archived continuously.
+15 1 * * 0      /opt/leadsmatics/deploy/backup/backup.sh full  >> /var/log/leadsmatics-backup.log 2>&1
+15 1 * * 1-6    /opt/leadsmatics/deploy/backup/backup.sh diff  >> /var/log/leadsmatics-backup.log 2>&1
+15 5-23/4 * * * /opt/leadsmatics/deploy/backup/backup.sh incr  >> /var/log/leadsmatics-backup.log 2>&1
+# Offsite mirror to Supabase Storage after the nightly backup, and again at midday.
+45 2,13 * * *   /opt/leadsmatics/deploy/backup/offsite-sync.sh >> /var/log/leadsmatics-offsite.log 2>&1
+# Monthly restore test from the offsite copy (1st of the month, 04:00).
+0 4 1 * *       /opt/leadsmatics/deploy/backup/restore-test.sh >> /var/log/leadsmatics-restore-test.log 2>&1

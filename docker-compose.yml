@@ -1,0 +1,91 @@
+# Leadsmatics: the app containers only. Database, file storage and the job queue are on Supabase.
+#   docker compose --env-file .env build
+#   docker compose --env-file .env run --rm migrate          (first install and every upgrade)
+#   docker compose --env-file .env run --rm seed             (first install only)
+#   docker compose --env-file .env up -d
+# Only nginx publishes ports. Everything else stays on the private "backend" network.
+
+name: leadsmatics
+
+x-api-env: &api-env
+  NODE_ENV: production
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the Supabase transaction pooler URL}
+  DATABASE_MIGRATION_URL: ${DATABASE_MIGRATION_URL:-}
+  DATABASE_SSL: ${DATABASE_SSL:-}
+  DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-5}
+  SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL}
+  SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?Set SUPABASE_SERVICE_ROLE_KEY}
+  SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-leadsmatics}
+  SESSION_SECRET: ${SESSION_SECRET}
+  COOKIE_SECURE: "true"
+  WEB_ORIGIN: https://${PUBLIC_HOST}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+  LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-10}
+  JOBS_POLL_MS: ${JOBS_POLL_MS:-5000}
+  JOBS_CONCURRENCY: ${JOBS_CONCURRENCY:-2}
+  APP_VERSION: ${APP_VERSION:-0.1.0}
+
+services:
+  api:
+    build: { context: ., dockerfile: deploy/docker/api.Dockerfile }
+    image: leadsmatics/api:${APP_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      <<: *api-env
+      JOBS_DISABLED: ${JOBS_DISABLED:-}
+    networks: [backend]
+
+  # Optional: process imports outside the API. Start with --profile worker and set JOBS_DISABLED=true for the api.
+  worker:
+    image: leadsmatics/api:${APP_VERSION:-0.1.0}
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    environment: *api-env
+    depends_on: [api]
+    networks: [backend]
+    profiles: [worker]
+
+  migrate:
+    image: leadsmatics/api:${APP_VERSION:-0.1.0}
+    command: ["node", "/app/packages/db/dist/migrate.js"]
+    environment: *api-env
+    networks: [backend]
+    profiles: [ops]
+
+  seed:
+    image: leadsmatics/api:${APP_VERSION:-0.1.0}
+    command: ["node", "/app/packages/db/dist/seed.js"]
+    environment:
+      <<: *api-env
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+      SEED_TENANT_NAME: ${SEED_TENANT_NAME:-Quore B2B Marketing LLC}
+    networks: [backend]
+    profiles: [ops]
+
+  web:
+    build: { context: ., dockerfile: deploy/docker/web.Dockerfile }
+    image: leadsmatics/web:${APP_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:4000
+    depends_on: [api]
+    networks: [backend]
+
+  nginx:
+    image: owasp/modsecurity-crs:nginx
+    restart: unless-stopped
+    ports: ["443:8443", "80:8080"]
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST}
+      BACKEND: http://web:3000
+      MODSEC_RULE_ENGINE: ${WAF_MODE:-DetectionOnly}
+      PARANOIA: "1"
+    volumes:
+      - ./deploy/nginx/leadsmatics.conf:/etc/nginx/templates/conf.d/default.conf.template:ro
+      - ./deploy/nginx/certs:/etc/nginx/certs:ro
+    depends_on: [web]
+    networks: [backend]
+
+networks:
+  backend: {}

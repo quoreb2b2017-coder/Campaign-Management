@@ -1,0 +1,46 @@
+{
+  "name": "@leadsmatics/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "predev": "node ../../scripts/setup-db-url.mjs --if-missing",
+    "dev": "tsc-watch -p tsconfig.build.json --onSuccess \"node --env-file-if-exists=../../.env dist/main.js\"",
+    "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "start:worker": "node --env-file-if-exists=../../.env dist/worker.js",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
+    "e2e": "node --env-file-if-exists=../../.env dist/scripts/e2e.js",
+    "api-check": "node --env-file-if-exists=../../.env dist/scripts/api-check.js",
+    "supabase:setup": "npm --prefix ../.. run supabase:setup",
+    "setup:db": "node ../../scripts/setup-db-url.mjs"
+  },
+  "dependencies": {
+    "@leadsmatics/contracts": "0.1.0",
+    "@leadsmatics/db": "0.1.0",
+    "@leadsmatics/rules": "0.1.0",
+    "@nestjs/common": "^11.1.6",
+    "@nestjs/core": "^11.1.6",
+    "@nestjs/platform-express": "^11.1.6",
+    "@nestjs/throttler": "^6.4.0",
+    "@node-rs/argon2": "^2.0.2",
+    "@vercel/functions": "^3.12.2",
+    "cookie-parser": "^1.4.7",
+    "drizzle-orm": "^0.44.5",
+    "exceljs": "^4.4.0",
+    "helmet": "^8.1.0",
+    "jose": "^5.10.0",
+    "papaparse": "^5.5.3",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "uuidv7": "^1.0.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.9",
+    "@types/express": "^5.0.3",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^22.18.0",
+    "@types/papaparse": "^5.3.16",
+    "tsc-watch": "^7.1.1"
+  }
+}

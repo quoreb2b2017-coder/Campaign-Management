@@ -1,0 +1,14 @@
+node_modules
+dist
+.next
+.turbo
+.local
+.env
+.env.*
+!.env.example
+.vercel
+*.tsbuildinfo
+*.log
+storage/
+coverage
+deploy/nginx/certs/*.pem

@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+**/dist
+**/storage
+**/.turbo
+**/*.log
+.env
+.env.*
+!.env.example
+deploy/backup/secrets
