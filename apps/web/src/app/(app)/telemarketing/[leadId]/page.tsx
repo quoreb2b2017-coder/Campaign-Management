@@ -27,6 +27,8 @@ export default function CallWorkspace() {
   const router = useRouter();
   const qc = useQueryClient();
   const { data: l } = useQuery({ queryKey: ['lead', leadId], queryFn: () => api.get(`/leads/${leadId}`) });
+  const workableStage = !!l && ['assigned', 'engaged'].includes(l.stage);
+  const { data: gate } = useQuery({ queryKey: ['call-check', leadId], queryFn: () => api.post(`/leads/${leadId}/call-check`), enabled: workableStage, staleTime: 60_000, retry: false });
   const { data: docs } = useQuery({ queryKey: ['documents', l?.campaign.id, 'call_script'], queryFn: () => api.get(`/documents?campaignId=${l.campaign.id}`), enabled: !!l });
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [notes, setNotes] = useState('');
@@ -95,6 +97,7 @@ export default function CallWorkspace() {
       {needsAck && <Notice tone="amber" className="mb-4 flex items-center justify-between">Acknowledge the current campaign specification before calling.<Button size="sm" onClick={() => ack.mutate()} loading={ack.isPending}>I have read it</Button></Notice>}
       {l.stageStatus === 'rework' && <Notice tone="amber" className="mb-4">QA sent this lead back: {l.qaReviews[0]?.comment ?? 'see failed items'} {l.qaReviews[0]?.checklist?.filter((c: any) => c.result === 'fail').map((c: any) => humanize(c.key)).join(', ')}</Notice>}
       {l.contactIsDnc && <Notice tone="red" className="mb-4">Do not contact.</Notice>}
+      {gate && !gate.allowed && <Notice tone="red" className="mb-4">{gate.message}</Notice>}
       {!workable && <Notice tone="blue" className="mb-4">This lead is at {humanize(l.stage)} and cannot take calls.</Notice>}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
@@ -104,8 +107,9 @@ export default function CallWorkspace() {
               <p className="text-xl font-semibold">{[r.first_name, r.last_name].join(' ')}</p>
               <p className="text-sm text-slate-600">{r.job_title} · {r.company_name}</p>
               <div className="mt-4 flex flex-wrap gap-2">
-                {r.direct_phone && <Button asChild><a href={`tel:${r.direct_phone}`}><Phone />{r.direct_phone}</a></Button>}
-                {r.company_phone && <Button variant="secondary" asChild><a href={`tel:${r.company_phone}`}>Company {r.company_phone}</a></Button>}
+                {gate?.allowed && r.direct_phone && <Button asChild><a href={`tel:${r.direct_phone}`}><Phone />{r.direct_phone}</a></Button>}
+                {gate?.allowed && r.company_phone && <Button variant="secondary" asChild><a href={`tel:${r.company_phone}`}>Company {r.company_phone}</a></Button>}
+                {workableStage && !gate && <span className="text-sm text-slate-500">Checking do-not-call lists…</span>}
                 {r.business_email && <Button variant="ghost" onClick={() => { navigator.clipboard?.writeText(r.business_email); toast.success('Email copied'); }}><Copy />{r.business_email}</Button>}
               </div>
               <div className="mt-4"><DefinitionList cols={3} items={[['Country', r.country], ['State', r.state], ['City', r.city], ['Industry', r.industry], ['Company size', r.employee_size], ['Website', r.company_website], ['Attempts', l.attempts], ['Local time zone', l.contactTimezone ?? '—'], ['LinkedIn', r.linkedin_url ? <a key="li" href={r.linkedin_url} target="_blank" rel="noreferrer noopener" className="text-brand-700">Profile <ExternalLink className="inline h-3 w-3" /></a> : '—']]} /></div>

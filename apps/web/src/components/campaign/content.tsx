@@ -29,8 +29,8 @@ export function AssetsTab({ c }: { c: any }) {
     onSuccess: () => { toast.success('Asset added'); setOpen(false); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const update = useMutation({ mutationFn: ({ id, body }: { id: string; body: object }) => api.patch(`/campaigns/${c.id}/assets/${id}`, body), onSuccess: () => { toast.success('Asset updated'); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
-  const del = useMutation({ mutationFn: (id: string) => api.del(`/campaigns/${c.id}/assets/${id}`), onSuccess: () => { toast.success('Asset removed'); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
+  const update = useMutation({ mutationFn: ({ id, body }: { id: string; body: object }) => api.patch(`/campaigns/${c.id}/assets/${id}`, body), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
+  const del = useMutation({ mutationFn: (id: string) => api.del(`/campaigns/${c.id}/assets/${id}`), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const touchpoints = [...new Set((data ?? []).map((a: any) => a.touchpointNumber))].sort((a: any, b: any) => a - b) as number[];
 
   return (
@@ -122,7 +122,7 @@ export function QuestionsTab({ c }: { c: any }) {
     onSuccess: () => { toast.success('Question added'); setOpen(false); setF(blank); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const retire = useMutation({ mutationFn: (id: string) => api.del(`/campaigns/${c.id}/questions/${id}`), onSuccess: () => { toast.success('Question retired'); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
+  const retire = useMutation({ mutationFn: (id: string) => api.del(`/campaigns/${c.id}/questions/${id}`), onSuccess: refresh });
   const score = (data ?? []).reduce((s: number, q: any) => {
     const a = preview[q.id];
     if (a === undefined || a === '') return s;

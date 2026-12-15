@@ -8,7 +8,8 @@ import { campaignCounts, last7Approved } from '../common/campaign-helpers';
 import { DB, num, ping, rows } from '../common/db';
 import { today } from '../common/http';
 import { JobsService, StorageService } from '../common/services';
-import { campaignScopeSql, leadScopeSql, maskEmail } from '../common/scope';
+import { campaignScopeSql, clientScopeSql, leadScopeSql, maskEmail } from '../common/scope';
+import { projectScopeSql } from './data-intelligence/shared';
 
 @Controller()
 export class InsightsController {
@@ -154,6 +155,48 @@ export class InsightsController {
     return { items, totals: byCurrency };
   }
 
+  /**
+   * Role-aware home: the work this person can act on, plus anything waiting on them.
+   * Each block is present only when they hold the matching permission.
+   */
+  @Get('dashboard/workspace')
+  async workspace(@CurrentUser() me: RequestUser) {
+    const out: Record<string, unknown> = {};
+    if (me.permissions['leads.work']) {
+      // Same definition of open work as the calling queue (work.ts): assigned or engaged, not finished.
+      out.myLeads = await rows(this.db, sql`select stage, count(*)::int n from leads l where l.tenant_id = ${me.tenantId} and l.assigned_user_id = ${me.id} and l.stage in ('assigned','engaged') and l.stage_status in ('pending','in_progress','on_hold','rework') group by stage`);
+      out.callbacksDue = num((await rows<{ n: string }>(this.db, sql`select count(*) n from leads l where l.tenant_id = ${me.tenantId} and l.assigned_user_id = ${me.id} and l.stage in ('assigned','engaged') and l.next_follow_up_at is not null and l.next_follow_up_at <= now()`))[0]?.n);
+    }
+    if (me.permissions['qa.review'] || me.permissions['qa.assign']) {
+      const scope = leadScopeSql(me, 'l');
+      const mine = me.permissions['qa.review'] === 'own' ? sql`and (l.qa_assignee_id = ${me.id} or l.qa_assignee_id is null)` : sql``;
+      out.qaQueue = num((await rows<{ n: string }>(this.db, sql`select count(*) n from leads l where l.tenant_id = ${me.tenantId} and l.stage = 'qa' and ${scope} ${mine}`))[0]?.n);
+      out.qaAssignedToMe = num((await rows<{ n: string }>(this.db, sql`select count(*) n from leads l where l.tenant_id = ${me.tenantId} and l.stage = 'qa' and l.qa_assignee_id = ${me.id}`))[0]?.n);
+    }
+    if (me.permissions['qa.assign']) {
+      out.qaUnassigned = num((await rows<{ n: string }>(this.db, sql`select count(*) n from leads l where l.tenant_id = ${me.tenantId} and l.stage = 'qa' and l.qa_assignee_id is null and ${leadScopeSql(me, 'l')}`))[0]?.n);
+    }
+    if (me.permissions['validation.review']) {
+      out.validationQueue = num((await rows<{ n: string }>(this.db, sql`select count(*) n from leads l where l.tenant_id = ${me.tenantId} and l.stage = 'validation' and ${leadScopeSql(me, 'l')}`))[0]?.n);
+    }
+    if (me.permissions['campaigns.view']) {
+      out.campaigns = await rows(this.db, sql`select c.id, c.code, c.name, c.status from campaigns c where ${campaignScopeSql(me)} and c.status in ('active','approved') order by c.name limit 8`);
+    }
+    if (me.permissions['clients.view']) {
+      out.clients = num((await rows<{ n: string }>(this.db, sql`select count(*) n from clients cl where cl.tenant_id = ${me.tenantId} and ${clientScopeSql(me, 'cl')}`))[0]?.n);
+    }
+    if (me.permissions['data_intelligence.view']) {
+      out.dataProjects = await rows(this.db, sql`select p.id, p.code, p.name, p.status from data_projects p where p.tenant_id = ${me.tenantId} and ${projectScopeSql(me, 'p')} order by p.created_at desc limit 8`);
+    }
+    if (me.permissions['data_intelligence.qc.review']) {
+      out.qcWaiting = num((await rows<{ n: string }>(this.db, sql`select count(*) n from data_projects p where p.tenant_id = ${me.tenantId} and p.status = 'qc_review' and ${projectScopeSql(me, 'p')}`))[0]?.n);
+    }
+    if (me.permissions['admin.users.manage'] || me.permissions['audit.view']) {
+      out.accessReviewDue = num((await rows<{ n: string }>(this.db, sql`select count(*) n from users u where u.tenant_id = ${me.tenantId} and u.is_active and not exists (select 1 from access_reviews r where r.user_id = u.id and r.created_at > now() - interval '90 days')`))[0]?.n);
+    }
+    return out;
+  }
+
   /* ---------------- Reports ---------------- */
 
   @Get('reports/productivity')
@@ -206,7 +249,7 @@ export class InsightsController {
     if (term.length < 2) return { campaigns: [], leads: [], clients: [] };
     const like = `%${term}%`;
     const camps = can(me, 'campaigns.view') ? await rows(this.db, sql`select c.id, c.code, c.name, c.status from campaigns c where ${campaignScopeSql(me)} and (c.name ilike ${like} or c.code ilike ${like}) order by c.created_at desc limit 8`) : [];
-    const cls = can(me, 'clients.view') ? await rows(this.db, sql`select id, code, name from clients where tenant_id = ${me.tenantId} and (name ilike ${like} or code ilike ${like}) limit 5`) : [];
+    const cls = can(me, 'clients.view') ? await rows(this.db, sql`select cl.id, cl.code, cl.name from clients cl where ${clientScopeSql(me)} and (cl.name ilike ${like} or cl.code ilike ${like}) limit 5`) : [];
     const lds = can(me, 'leads.view')
       ? (await rows<{ id: string; code: string; email: string; name: string; campaign: string }>(this.db, sql`select l.id, l.code, ct.email, concat_ws(' ', ct.first_name, ct.last_name) "name", c.code campaign from leads l join contacts ct on ct.id = l.contact_id join campaigns c on c.id = l.campaign_id where ${leadScopeSql(me)} and (l.code ilike ${like} or ct.email ilike ${like} or ct.last_name ilike ${like}) limit 8`)).map((x) => ({ ...x, email: maskEmail(me, x.email) }))
       : [];

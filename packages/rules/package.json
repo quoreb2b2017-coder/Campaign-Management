@@ -9,6 +9,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
-  "dependencies": {"@leadsmatics/contracts": "0.1.0"},
+  "dependencies": {
+    "@leadsmatics/contracts": "0.1.0",
+    "disposable-email-domains": "^1.0.62",
+    "i18n-iso-countries": "^7.14.0",
+    "libphonenumber-js": "^1.13.18"
+  },
   "devDependencies": {"vitest": "^3.2.4"}
 }

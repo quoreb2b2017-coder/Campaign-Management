@@ -19,7 +19,8 @@ export function campaignScopeSql(user: RequestUser, perm: PermissionKey = 'campa
   if (scope === 'global') return tenant;
   if (scope === 'campaign') {
     return sql`${tenant} and (${a}.owner_id = ${user.id} or ${a}.account_manager_id = ${user.id} or ${a}.campaign_manager_id = ${user.id} or ${a}.operations_manager_id = ${user.id} or ${a}.created_by = ${user.id}
-      or exists (select 1 from clients cl where cl.id = ${a}.client_id and cl.account_manager_id = ${user.id}))`;
+      or exists (select 1 from clients cl where cl.id = ${a}.client_id and cl.account_manager_id = ${user.id})
+      or exists (select 1 from campaign_members cm where cm.campaign_id = ${a}.id and cm.user_id = ${user.id} and cm.removed_at is null))`;
   }
   const ids = scope === 'team' ? user.teamMemberIds : [user.id];
   const teamIds = scope === 'team' ? user.teamIds : [];
@@ -27,6 +28,23 @@ export function campaignScopeSql(user: RequestUser, perm: PermissionKey = 'campa
   const teamCond = teamIds.length ? sql` or al.team_id in (${sql.join(teamIds.map((i) => sql`${i}::uuid`), sql`, `)})` : sql``;
   return sql`${tenant} and (exists (select 1 from allocations al where al.campaign_id = ${a}.id and (al.user_id in (${idList})${teamCond}))
     or exists (select 1 from leads ls where ls.campaign_id = ${a}.id and ls.assigned_user_id in (${idList})))`;
+}
+
+/**
+ * Condition on the `clients` alias for `clients.view` (advertisers).
+ *  - global:   every advertiser in the tenant
+ *  - campaign: advertisers the user manages or created, or that have a campaign in the user's campaign scope
+ *  - team/own: advertisers the user manages or created
+ */
+export function clientScopeSql(user: RequestUser, alias = 'cl'): SQL {
+  const scope = user.permissions['clients.view'];
+  const a = sql.raw(alias);
+  const tenant = sql`${a}.tenant_id = ${user.tenantId}`;
+  if (!scope) return sql`false`;
+  if (scope === 'global') return tenant;
+  const mine = sql`(${a}.account_manager_id = ${user.id} or ${a}.created_by = ${user.id})`;
+  if (scope !== 'campaign' || !user.permissions['campaigns.view']) return sql`${tenant} and ${mine}`;
+  return sql`${tenant} and (${mine} or exists (select 1 from campaigns c2 where c2.client_id = ${a}.id and ${campaignScopeSql(user, 'campaigns.view', 'c2')}))`;
 }
 
 /** Condition on the `leads l` alias for `leads.view`. */

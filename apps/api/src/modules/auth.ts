@@ -13,9 +13,6 @@ import { DB } from '../common/db';
 import { AppError, clientIp, ZodPipe } from '../common/http';
 import { audit } from '../common/services';
 
-const MAX_FAILED = 5;
-const LOCK_MINUTES = 15;
-
 export async function tenantSettings(db: Database, tenantId: string): Promise<Settings> {
   const t = (await db.select({ s: tenants.settings }).from(tenants).where(eq(tenants.id, tenantId)))[0];
   return { ...DEFAULT_SETTINGS, ...((t?.s as Partial<Settings>) ?? {}) };
@@ -49,16 +46,11 @@ export class AuthController {
       await hash('timing-equaliser-' + body.password);
       throw fail;
     }
-    if (u.lockedUntil && u.lockedUntil > new Date()) {
-      throw new UnauthorizedException({ code: 'LOCKED', message: `Too many attempts. Try again after ${u.lockedUntil.toISOString().slice(11, 16)} UTC or ask an administrator to unlock.` });
-    }
+    // No account lockout: failed attempts are counted and audited, but never block sign-in.
     const ok = await verify(u.passwordHash, body.password);
     if (!ok) {
       const failed = u.failedLogins + 1;
-      await this.db
-        .update(users)
-        .set({ failedLogins: failed, lockedUntil: failed >= MAX_FAILED ? new Date(Date.now() + LOCK_MINUTES * 60_000) : null })
-        .where(eq(users.id, u.id));
+      await this.db.update(users).set({ failedLogins: failed, lockedUntil: null }).where(eq(users.id, u.id));
       await audit(this.db, { tenantId: u.tenantId, actorId: u.id, action: 'auth.login_failed', entityType: 'user', entityId: u.id, ip: clientIp(req), summary: `Failed sign-in (${failed})` });
       throw fail;
     }

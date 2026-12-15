@@ -10,10 +10,10 @@ import { api, qs } from '@/lib/api';
 import { fmtNumber } from '@/lib/format';
 
 /** Oldest-first review queue with SLA flags; shared by QA and final validation. */
-export function ReviewQueue({ path, base, empty }: { path: string; base: string; empty: string }) {
+export function ReviewQueue({ path, base, empty, view, selectable, onSelectionChange, toolbarExtra }: { path: string; base: string; empty: string; view?: string; selectable?: boolean; onSelectionChange?: (rows: any[]) => void; toolbarExtra?: React.ReactNode }) {
   const router = useRouter();
   const [campaignId, setCampaignId] = useState('');
-  const { data, isLoading } = useQuery({ queryKey: ['review-queue', path, campaignId], queryFn: () => api.get(`${path}${qs({ campaignId })}`), refetchInterval: 30_000 });
+  const { data, isLoading } = useQuery({ queryKey: ['review-queue', path, campaignId, view ?? ''], queryFn: () => api.get(`${path}${qs({ campaignId, view })}`), refetchInterval: 30_000 });
   const camps = [...new Map((data ?? []).map((l: any) => [l.campaignId, { id: l.campaignId, code: l.campaignCode, name: l.campaignName }])).values()] as any[];
   return (
     <>
@@ -26,22 +26,27 @@ export function ReviewQueue({ path, base, empty }: { path: string; base: string;
         loading={isLoading}
         data={data}
         onRowClick={(l: any) => router.push(`${base}/${l.id}`)}
+        selectable={selectable}
+        onSelectionChange={onSelectionChange}
+        getRowId={(l: any) => l.id}
         emptyTitle={empty}
-        toolbar={
+        toolbar={<>
           <Select value={campaignId} onChange={(e) => setCampaignId(e.target.value)} className="h-8 w-72 text-[13px]" aria-label="Campaign">
             <option value="">All campaigns</option>
             {camps.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
           </Select>
-        }
+          {toolbarExtra}
+        </>}
         columns={[
           { header: 'Lead', id: 'code', cell: ({ row }) => <span className="font-mono text-xs">{row.original.code}</span> },
           { header: 'Contact', id: 'name', cell: ({ row: { original: l } }) => <div><p className="font-medium text-slate-900">{l.name}</p><p className="text-xs text-slate-500">{l.jobTitle} · {l.company}</p></div> },
           { header: 'Country', accessorKey: 'country' },
           { header: 'Campaign', id: 'campaign', cell: ({ row }) => <span className="font-mono text-xs">{row.original.campaignCode}</span> },
           { header: 'Submitted by', accessorKey: 'submittedBy' },
+          ...(path.startsWith('/qa') ? [{ header: 'QA reviewer', id: 'qa', cell: ({ row }: any) => row.original.qaAssignee ?? <span className="text-slate-400">Shared queue</span> }] : []),
           { header: 'Version', id: 'v', cell: ({ row }) => `v${row.original.versionNo}` },
           { header: 'Score', id: 'score', cell: ({ row }) => row.original.qualificationScore ?? '—' },
-          { header: 'Waiting', id: 'age', cell: ({ row: { original: l } }) => <span className={l.slaBreached ? 'font-medium text-red-600' : ''}>{l.ageHours < 1 ? '<1h' : `${Math.round(l.ageHours)}h`}{l.stageStatus === 'on_hold' ? ' · escalated' : ''}</span> },
+          { header: 'Waiting', id: 'age', cell: ({ row: { original: l } }) => <span className={l.slaBreached ? 'font-medium text-red-600' : ''} title={l.escalation ?? undefined}>{l.ageHours < 1 ? '<1h' : `${Math.round(l.ageHours)}h`}{l.stageStatus === 'on_hold' ? ' · escalated' : ''}</span> },
         ]}
       />
     </>

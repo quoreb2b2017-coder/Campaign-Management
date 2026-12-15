@@ -26,14 +26,14 @@ export default function ClientsPage() {
   const { data, isLoading } = useQuery({ queryKey: ['clients', q, page], queryFn: () => api.get(`/clients${qs({ q, page })}`), placeholderData: (p) => p });
   const create = useMutation({
     mutationFn: () => api.post('/clients', clientPayload(f)),
-    onSuccess: (r) => { toast.success(`${r.code} created`); setOpen(false); setF(EMPTY_CLIENT); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['client-options'] }); router.push(`/clients/${r.id}`); },
+    onSuccess: (r) => { toast.success(`Advertiser ${r.code} created`); setOpen(false); setF(EMPTY_CLIENT); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['client-options'] }); router.push(`/clients/${r.id}`); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   return (
     <>
-      <PageHeader title="Clients" description="Advertisers and agencies Quore runs campaigns for." actions={can('clients.manage') && <Button onClick={() => setOpen(true)}><Plus />New client</Button>} />
+      <PageHeader title="Advertisers / Direct Clients" description="Companies and agencies that contract Quore. Brands they promote are managed as end clients." actions={can('clients.manage') && <Button onClick={() => setOpen(true)}><Plus />New advertiser</Button>} />
       <DataTable
-        storageKey="clients"
+        storageKey="advertisers"
         loading={isLoading}
         data={data?.items}
         total={data?.total}
@@ -42,17 +42,18 @@ export default function ClientsPage() {
         onRowClick={(c: any) => router.push(`/clients/${c.id}`)}
         toolbar={<SearchInput value={q} onChange={(v) => { setQ(v); setPage(1); }} placeholder="Search name or code" />}
         columns={[
-          { header: 'Client', id: 'name', cell: ({ row: { original: c } }) => <div><p className="font-medium text-slate-900">{c.name}</p><p className="font-mono text-2xs text-slate-500">{c.code}</p></div> },
+          { header: 'Advertiser', id: 'name', cell: ({ row: { original: c } }) => <div><p className="font-medium text-slate-900">{c.name}</p><p className="font-mono text-2xs text-slate-500">{c.code}</p></div> },
           { header: 'Industry', accessorKey: 'industry' },
           { header: 'Country', accessorKey: 'country' },
           { header: 'Account manager', accessorKey: 'accountManager' },
+          { header: 'End clients', id: 'endClients', cell: ({ row }) => row.original.endClientCount },
           { header: 'Campaigns', id: 'campaigns', cell: ({ row }) => `${row.original.campaignCount} (${row.original.liveCount} live)` },
           { header: 'Status', id: 'status', cell: ({ row }) => <StatusBadge value={row.original.status} /> },
           { header: 'Since', id: 'since', cell: ({ row }) => fmtDate(row.original.createdAt) },
         ]}
       />
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent title="New client" footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button onClick={() => create.mutate()} loading={create.isPending} disabled={f.name.length < 2}>Create client</Button></>}>
+        <DialogContent title="New advertiser / direct client" className="max-w-2xl" footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button onClick={() => create.mutate()} loading={create.isPending} disabled={f.name.length < 2}>Create advertiser</Button></>}>
           <ClientFormFields f={f} setF={setF} />
         </DialogContent>
       </Dialog>

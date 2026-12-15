@@ -1,7 +1,10 @@
-const FREE_MAIL = new Set([
+export const FREE_MAIL_DOMAINS = new Set([
   'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'live.com', 'aol.com', 'icloud.com', 'me.com',
   'protonmail.com', 'proton.me', 'gmx.com', 'mail.com', 'yandex.com', 'zoho.com', 'rediffmail.com', 'msn.com',
+  'googlemail.com', 'yahoo.co.in', 'yahoo.co.uk', 'yahoo.in', 'hotmail.co.uk', 'outlook.in', 'live.in', 'gmx.de', 'gmx.net',
+  'web.de', 'mail.ru', 'qq.com', '163.com', '126.com', 'naver.com', 'tutanota.com', 'fastmail.com', 'hey.com', 'mac.com', 'ymail.com',
 ]);
+const FREE_MAIL = FREE_MAIL_DOMAINS;
 
 export function normalizeEmail(email: string | null | undefined): string | null {
   if (!email) return null;

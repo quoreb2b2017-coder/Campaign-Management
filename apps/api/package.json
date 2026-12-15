@@ -11,6 +11,10 @@
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "e2e": "node --env-file-if-exists=../../.env dist/scripts/e2e.js",
     "api-check": "node --env-file-if-exists=../../.env dist/scripts/api-check.js",
+    "dice-tests": "node --env-file-if-exists=../../.env dist/scripts/dice-tests.js",
+    "catalogue-tests": "node --env-file-if-exists=../../.env dist/scripts/campaign-catalogue-tests.js",
+    "rbac-tests": "node --env-file-if-exists=../../.env dist/scripts/rbac-tests.js",
+    "benchmark": "node --env-file-if-exists=../../.env dist/scripts/dice-benchmark.js",
     "supabase:setup": "npm --prefix ../.. run supabase:setup",
     "setup:db": "node ../../scripts/setup-db-url.mjs"
   },

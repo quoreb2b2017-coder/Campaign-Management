@@ -15,6 +15,7 @@ import { deliveryRecords } from '../common/lead-record';
 import { campaignScopeSql } from '../common/scope';
 import { audit, campaignEvent, leadEvent, nextCode, notify, sha256, StorageService } from '../common/services';
 import { tenantSettings } from './auth';
+import { ScreeningService } from './data-intelligence/screening';
 
 type VersionInput = z.infer<typeof deliverySchemaVersionSchema>;
 
@@ -51,6 +52,7 @@ export class DeliveryController {
   constructor(
     @Inject(DB) private db: Database,
     private storage: StorageService,
+    private screening: ScreeningService,
   ) {}
 
   /* ---------------- Delivery formats ---------------- */
@@ -207,29 +209,38 @@ export class DeliveryController {
   @RequirePermissions('delivery.batch.create')
   async eligibility(@CurrentUser() me: RequestUser, @Query('campaignId') campaignId: string) {
     const c = await loadCampaign(this.db, me, campaignId);
-    return this.evaluate(this.db, me, c, 10000);
+    return this.evaluate(this.db, me, c, 10000, false);
   }
 
-  private async evaluate(ex: Executor, me: RequestUser, c: typeof campaigns.$inferSelect, maxLeads: number) {
+  private async evaluate(ex: Executor, me: RequestUser, c: typeof campaigns.$inferSelect, maxLeads: number, record: boolean) {
     if (!c.deliverySchemaVersionId) return { included: [], excluded: [], blocked: 'Attach a delivery format to this campaign first', capRemaining: null };
     const settings = await tenantSettings(this.db, me.tenantId);
     const maps = await mappingsOf(ex, c.deliverySchemaVersionId);
-    const candidates = await rows<{ id: string; stage: string; stage_status: string; is_dnc: boolean; delivered: boolean; fatigue: boolean }>(
+    const candidates = await rows<{ id: string; stage: string; stage_status: string; is_dnc: boolean; delivered: boolean; fatigue: boolean; contact_id: string }>(
       ex,
-      sql`select l.id, l.stage, l.stage_status, ct.is_dnc,
+      sql`select l.id, l.stage, l.stage_status, ct.is_dnc, l.contact_id,
             exists (select 1 from delivery_batch_leads bl where bl.lead_id = l.id and bl.status <> 'voided') delivered,
             exists (select 1 from leads o join campaigns oc on oc.id = o.campaign_id where o.contact_id = l.contact_id and o.id <> l.id and oc.client_id = ${c.clientId}
                     and o.delivered_at > now() - make_interval(days => ${settings.contactFatigueDays})) fatigue
           from leads l join contacts ct on ct.id = l.contact_id where l.campaign_id = ${c.id} and l.stage = 'delivery' and l.stage_status = 'pending'
           order by l.updated_at asc limit 10000`,
     );
-    const recs = await deliveryRecords(ex, candidates.map((x) => x.id), c);
+    // Pre-delivery screening against the DNC and suppression vaults; anything not clear is excluded (fail closed).
+    const screened = await this.screening.screenLeadContacts(ex, { tenantId: me.tenantId, scope: { clientId: c.clientId, campaignId: c.id }, items: candidates.map((x) => ({ contactId: x.contact_id, leadId: x.id })), stage: 'pre_delivery', actorId: me.id, record });
+    const complianceExcluded: Array<{ leadId: string; reason: string }> = [];
+    const screenedOk = candidates.filter((x) => {
+      const r = screened.get(x.contact_id)?.result ?? 'error';
+      if (r === 'clear' || (r === 'dnc' && x.is_dnc)) return true; // contact-flag DNC is reported by the existing rule
+      complianceExcluded.push({ leadId: x.id, reason: r === 'dnc' ? 'Contact is on the do-not-contact list' : r === 'suppressed' ? 'Contact is on a suppression list' : 'Compliance screening could not complete' });
+      return false;
+    });
+    const recs = await deliveryRecords(ex, screenedOk.map((x) => x.id), c);
     const cap = await capRemaining(ex, c);
     const result = selectDeliverable(
-      candidates.map((x) => ({ id: x.id, stage: x.stage as never, stageStatus: x.stage_status as never, contactIsDnc: x.is_dnc, alreadyDelivered: x.delivered, recentlyDeliveredToClient: x.fatigue, missingMandatory: missingMandatoryValues(maps, recs.get(x.id) ?? {}) })),
+      screenedOk.map((x) => ({ id: x.id, stage: x.stage as never, stageStatus: x.stage_status as never, contactIsDnc: x.is_dnc, alreadyDelivered: x.delivered, recentlyDeliveredToClient: x.fatigue, missingMandatory: missingMandatoryValues(maps, recs.get(x.id) ?? {}) })),
       { campaignStatus: c.status as never, maxLeads, capRemaining: cap },
     );
-    return { ...result, capRemaining: cap };
+    return { ...result, excluded: [...complianceExcluded, ...result.excluded], capRemaining: cap };
   }
 
   @Post('delivery/batches')
@@ -238,7 +249,7 @@ export class DeliveryController {
     return this.db.transaction(async (tx) => {
       await lockCampaign(tx, body.campaignId);
       const c = await loadCampaign(tx, me, body.campaignId);
-      const ev = await this.evaluate(tx, me, c, body.maxLeads);
+      const ev = await this.evaluate(tx, me, c, body.maxLeads, true);
       if (ev.blocked) throw new AppError('DELIVERY_BLOCKED', ev.blocked);
       if (!ev.included.length) throw new AppError('NOTHING_ELIGIBLE', 'No leads are eligible for delivery right now', 422, ev.excluded.slice(0, 50));
       const id = uuidv7();
@@ -267,7 +278,9 @@ export class DeliveryController {
       const items = await tx.select().from(deliveryBatchLeads).where(and(eq(deliveryBatchLeads.batchId, id), eq(deliveryBatchLeads.status, 'included')));
       // Re-check at release: anything that changed since the batch was built (DNC, closure) is voided, not delivered.
       const still = await rows<{ id: string }>(tx, sql`select l.id from leads l join contacts ct on ct.id = l.contact_id where l.id in (${sql.join(items.map((i) => sql`${i.leadId}::uuid`), sql`, `)}) and l.stage = 'delivery' and l.stage_status = 'pending' and not ct.is_dnc`);
-      const ok = new Set(still.map((s) => s.id));
+      const stillLeads = still.length ? await rows<{ id: string; contact_id: string }>(tx, sql`select id, contact_id from leads where id in (${sql.join(still.map((x) => sql`${x.id}::uuid`), sql`, `)})`) : [];
+      const rescreen = await this.screening.screenLeadContacts(tx, { tenantId: me.tenantId, scope: { clientId: c.clientId, campaignId: c.id }, items: stillLeads.map((x) => ({ contactId: x.contact_id, leadId: x.id })), stage: 'pre_delivery', actorId: me.id });
+      const ok = new Set(stillLeads.filter((x) => rescreen.get(x.contact_id)?.result === 'clear').map((x) => x.id));
       const dropped = items.filter((i) => !ok.has(i.leadId));
       for (const d of dropped) await tx.update(deliveryBatchLeads).set({ status: 'voided', note: 'No longer eligible at release' }).where(and(eq(deliveryBatchLeads.batchId, id), eq(deliveryBatchLeads.leadId, d.leadId)));
       const finalIds = items.filter((i) => ok.has(i.leadId)).map((i) => i.leadId);

@@ -11,6 +11,7 @@ import { DB, Executor, num, rows } from '../common/db';
 import { AppError, notFound, ZodPipe } from '../common/http';
 import { campaignScopeSql } from '../common/scope';
 import { audit, campaignEvent, leadEvent, notify } from '../common/services';
+import { ScreeningService } from './data-intelligence/screening';
 
 type Plan = z.infer<typeof allocationPlanSchema>;
 
@@ -25,7 +26,7 @@ async function allocationTotals(ex: Executor, campaignId: string) {
 
 @Controller()
 export class DistributionController {
-  constructor(@Inject(DB) private db: Database) {}
+  constructor(@Inject(DB) private db: Database, private screening: ScreeningService) {}
 
   @Get('distribution/overview')
   @RequirePermissions('allocation.view')
@@ -197,18 +198,39 @@ export class DistributionController {
       if (room <= 0) throw new AppError('ALLOCATION_FULL', `${u.fullName} already has their full allocation (${cap.allowed})`);
       const workflow = c.workflow as LeadStage[];
       const target: LeadStage = workflow.includes('assigned') ? 'assigned' : (nextStage(workflow, 'verified') ?? 'engaged');
-      const picked = await rows<{ id: string; stage: string; stage_status: string }>(
-        tx,
-        sql`select id, stage, stage_status from leads where campaign_id = ${id} and assigned_user_id is null and stage = 'verified' and stage_status = 'pending'
-            order by created_at limit ${Math.min(body.count, room)} for update skip locked`,
-      );
-      for (const l of picked) {
-        await tx.update(leads).set({ assignedUserId: body.userId, stage: target, stageStatus: 'pending', updatedAt: new Date() }).where(eq(leads.id, l.id));
-        await leadEvent(tx, { tenantId: me.tenantId, leadId: l.id, campaignId: id, type: 'assigned', actorId: me.id, from: { stage: l.stage, status: l.stage_status }, to: { stage: target, status: 'pending' }, payload: { assignee: body.userId } });
+      // Every lead is screened against the DNC and suppression vaults before it reaches a person.
+      // Blocked leads are closed; leads that cannot be screened stay unassigned (fail closed).
+      const want = Math.min(body.count, room);
+      const picked: Array<{ id: string; stage: string; stage_status: string }> = [];
+      const tried: string[] = [];
+      const blocked = { dnc: 0, suppressed: 0, screeningErrors: 0 };
+      while (picked.length < want) {
+        const exclude = tried.length ? sql` and id not in (${sql.join(tried.map((t) => sql`${t}::uuid`), sql`, `)})` : sql``;
+        const batch = await rows<{ id: string; stage: string; stage_status: string; contact_id: string; version: number }>(
+          tx,
+          sql`select id, stage, stage_status, contact_id, version from leads where campaign_id = ${id} and assigned_user_id is null and stage = 'verified' and stage_status = 'pending'${exclude}
+              order by created_at limit ${want - picked.length} for update skip locked`,
+        );
+        if (!batch.length) break;
+        tried.push(...batch.map((b) => b.id));
+        const res = await this.screening.screenLeadContacts(tx, { tenantId: me.tenantId, scope: { clientId: c.clientId, campaignId: id }, items: batch.map((b) => ({ contactId: b.contact_id, leadId: b.id })), stage: 'pre_allocation', actorId: me.id });
+        for (const l of batch) {
+          const r = res.get(l.contact_id)?.result ?? 'error';
+          if (r === 'clear') {
+            await tx.update(leads).set({ assignedUserId: body.userId, stage: target, stageStatus: 'pending', updatedAt: new Date() }).where(eq(leads.id, l.id));
+            await leadEvent(tx, { tenantId: me.tenantId, leadId: l.id, campaignId: id, type: 'assigned', actorId: me.id, from: { stage: l.stage, status: l.stage_status }, to: { stage: target, status: 'pending' }, payload: { assignee: body.userId } });
+            picked.push(l);
+          } else if (r === 'dnc' || r === 'suppressed') {
+            blocked[r]++;
+            await tx.update(leads).set({ stage: 'closed', stageStatus: 'failed', closeReason: r === 'dnc' ? 'do_not_contact' : 'suppressed', version: l.version + 1, updatedAt: new Date() }).where(eq(leads.id, l.id));
+            await leadEvent(tx, { tenantId: me.tenantId, leadId: l.id, campaignId: id, type: 'stage_changed', actorId: me.id, from: { stage: l.stage, status: l.stage_status }, to: { stage: 'closed', status: 'failed' }, payload: { reason: `pre-allocation screening: ${r}` } });
+          } else blocked.screeningErrors++;
+        }
       }
       if (picked.length) await notify(tx, me.tenantId, [body.userId], { title: `${picked.length} leads assigned: ${c.code}`, body: c.name, link: '/telemarketing' });
-      await campaignEvent(tx, { tenantId: me.tenantId, campaignId: id, actorId: me.id, type: 'leads_assigned', note: `${picked.length} to ${u.fullName}` });
-      return { assigned: picked.length, remainingAllocation: room - picked.length };
+      const skipped = blocked.dnc + blocked.suppressed;
+      await campaignEvent(tx, { tenantId: me.tenantId, campaignId: id, actorId: me.id, type: 'leads_assigned', note: `${picked.length} to ${u.fullName}${skipped ? `; ${skipped} closed by DNC/suppression screening` : ''}${blocked.screeningErrors ? `; ${blocked.screeningErrors} held (screening unavailable)` : ''}` });
+      return { assigned: picked.length, remainingAllocation: room - picked.length, blocked };
     });
   }
 

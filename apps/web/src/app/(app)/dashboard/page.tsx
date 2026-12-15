@@ -24,6 +24,7 @@ import {
 import Link from 'next/link';
 import { useState } from 'react';
 import { Avatar } from '@/components/app-shell';
+import { Workspace } from '@/components/workspace';
 import { DailyProductionChart, StageBarChart } from '@/components/charts';
 import { KpiCard, KpiStrip } from '@/components/kpi';
 import { SectionTitle } from '@/components/page';
@@ -132,6 +133,7 @@ export default function DashboardPage() {
 
   return (
     <>
+      <Workspace />
       {/* Header + summary */}
       <section className="mb-8">
         <div className="mb-5 flex flex-wrap items-end justify-between gap-4">

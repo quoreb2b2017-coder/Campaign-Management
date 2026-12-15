@@ -17,6 +17,7 @@
     "db:migrate": "npm run migrate -w @leadsmatics/db",
     "db:seed": "npm run seed -w @leadsmatics/db",
     "db:generate": "npm run generate -w @leadsmatics/db",
+    "db:sync-roles": "npm run sync-roles -w @leadsmatics/db",
     "supabase:setup": "npm run build:packages && npm run db:migrate && npm run db:seed",
     "api:check": "npm run build -w @leadsmatics/api && npm run api-check -w @leadsmatics/api",
     "setup:db": "node scripts/setup-db-url.mjs",

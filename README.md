@@ -5,7 +5,7 @@ A standalone application (its own users, roles, database and sign-in; nothing sh
 hosted on-premise, with an encrypted offsite backup copy in Supabase Storage.
 
 ```
-Client & IO → Campaign (spec, assets, questions, delivery format) → Approval → Live
+Advertiser → End client (brand) & IO → Campaign (type, qualification model, spec, assets, questions, delivery format) → Approval → Live
    → Allocation to teams / agents → Calling & SDR qualification → QA → Final validation
    → Delivery batch (client's exact file format) → Client acceptance / rejection → Finance
 ```
@@ -15,10 +15,11 @@ Client & IO → Campaign (spec, assets, questions, delivery format) → Approval
 | Area | Built |
 |---|---|
 | **Shell** | Collapsible sidebar grouped by module, permission-aware (each role sees only its modules), command palette (Ctrl+K) searching campaigns/leads/clients, notifications, profile |
-| **Dashboards** | Role-aware dashboard: KPI tiles, daily production chart, leads by stage, live-campaign pacing & health; agents get "My day" (queue, callbacks, rework, calls, approvals) |
-| **Admin panel** | Users (create, roles, teams, deactivate, reset password, unlock), Roles & permissions (15 default roles, clone, permission matrix with scopes: own / team / campaign / global), Teams, Audit log with hash-chain verification, Settings, Departments, System info |
-| **Clients** | Clients, insertion orders, contacts, client-level documents |
-| **Campaigns** | 4-step creation wizard (autosaved draft), lifecycle (draft → approval → live → paused → completed/cancelled) with go-live checklist and four-eyes approval, versioned specs with acknowledgements, assets, qualification questions, activity timeline, clone |
+| **Dashboards** | Role-aware dashboard: KPI tiles, daily production chart, leads by stage, live-campaign pacing & health; agents get "My day" (queue, callbacks, rework, calls, approvals); a workspace block shows the queues this person can act on |
+| **Admin panel** | Users (create, roles, teams, designation, effective access, deactivate, reset password, unlock), Roles & permissions (17 default roles including QA Manager and Data QC Analyst, compare, permission matrix with scopes: own / team / campaign / global), Departments, Teams, Access review, Audit log with hash-chain verification, Settings (including data-QC separation of duties) |
+| **Advertisers & Brands** | Advertisers / direct clients (contacts, billing, commercial terms, insertion orders), shared end-client (brand) directory, advertiser and end-client reports |
+| **Campaigns** | 9-step creation wizard (autosaved draft) with internal campaign ID and advertiser reference, admin-managed campaign types and qualification models, per-campaign suppression switches, lifecycle (draft → approval → live → paused → completed/cancelled) with go-live checklist and four-eyes approval, campaign team assignment (QA, validation, database, email, calling), versioned specs, assets, qualification questions, activity timeline, clone |
+| **Data Intelligence** | Imports, mapping, standardisation, validation, deduplication, enrichment, suppression and DNC screening, QC with assigned reviewers and separation of duties, quality reports, and promotion into campaigns |
 | **Distribution** | Allocation plans by team/agent (quantity or %, largest-remainder split), over-target exceptions with approval, assignment and reassignment (team leaders limited to their team) |
 | **Audience** | CSV/XLSX import with header auto-mapping and preview, verification (format, free-mail, duplicates, suppression, contact fatigue), suppression vault (hashed emails and domains) |
 | **Telemarketing & SDR** | Prioritised queue (rework → due callbacks → priority), call workspace with keyboard dispositions 1–9, calling-window warning, qualification questions, corrections, call history, frozen submissions |
@@ -37,7 +38,7 @@ leadsmatics/
 │   ├── api/                 NestJS 11 API (modular monolith) + BullMQ worker
 │   │   └── src/
 │   │       ├── common/      auth guard, permissions & scopes, db, http errors, storage, jobs
-│   │       ├── modules/     auth, admin, clients, campaigns, documents, leads, distribution, work, delivery, insights
+│   │       ├── modules/     auth, admin, clients, end clients, catalogue, campaigns, data intelligence, documents, leads, distribution, work, delivery, insights
 │   │       ├── scripts/     e2e.ts — full workflow test against a running API
 │   │       ├── main.ts      HTTP server (prefix /api/v1)
 │   │       └── worker.ts    background jobs (imports, verification, delivery files, notifications)
@@ -73,7 +74,8 @@ Supabase. Fill `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `SUPABASE_URL` and `SUP
 npm install
 npm run build:packages                                 # contracts, rules, db
 npm run db:migrate                                     # creates the tables on Supabase, locks the Data API (RLS)
-npm run db:seed                                        # roles, departments, delivery templates, first admin
+npm run db:seed                                        # roles, departments, delivery templates, campaign catalogue, first admin
+npm run db:sync-roles                                  # after an upgrade: new permissions and catalogue rows
 
 # terminal 1: API on :4000 (also processes import jobs)
 cd apps/api && npm run build && npm start

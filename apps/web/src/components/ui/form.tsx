@@ -1,17 +1,8 @@
 import { forwardRef } from 'react';
 import { cn } from '@/lib/utils';
+import { field } from './field';
 
-/**
- * Shared field surface: soft resting border, gentle hover, a calm brand ring on focus.
- * Only border/shadow/background animate, so typing never feels laggy.
- */
-export const field =
-  'flex w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-soft outline-none ' +
-  'transition-[border-color,box-shadow,background-color] duration-200 ease-smooth ' +
-  'placeholder:text-slate-400 hover:border-slate-300 ' +
-  'focus:border-brand-500 focus:shadow-focus focus:hover:border-brand-500 ' +
-  'aria-[invalid=true]:border-red-400 aria-[invalid=true]:focus:shadow-[0_0_0_4px_rgba(239,68,68,0.12)] ' +
-  'disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 disabled:shadow-none read-only:bg-slate-50/60';
+export { field };
 
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...p }, ref) => (
   <input ref={ref} className={cn(field, 'h-10', className)} {...p} />
@@ -23,12 +14,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttrib
 ));
 Textarea.displayName = 'Textarea';
 
-export const Select = forwardRef<HTMLSelectElement, React.SelectHTMLAttributes<HTMLSelectElement>>(({ className, children, ...p }, ref) => (
-  <select ref={ref} className={cn(field, 'h-10 cursor-pointer pr-9 appearance-none bg-[url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 20 20%27 fill=%27%2364748b%27%3E%3Cpath d=%27M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z%27/%3E%3C/svg%3E")] bg-[length:1.1rem] bg-[right_0.625rem_center] bg-no-repeat', className)} {...p}>
-    {children}
-  </select>
-));
-Select.displayName = 'Select';
+/** Styled dropdown with the same API as <select>; see ./select.tsx. */
+export { Select } from './select';
 
 export function Label({ className, children, required, ...p }: React.LabelHTMLAttributes<HTMLLabelElement> & { required?: boolean }) {
   return (

@@ -87,6 +87,10 @@ export const DISPOSITION_LABELS: Record<Disposition, string> = {
   do_not_contact: 'Do not contact',
 };
 
+/**
+ * @deprecated Campaign types are a configurable per-tenant catalogue (`campaign_types` table, `DEFAULT_CAMPAIGN_TYPES`).
+ * Kept only so historical codes and older integrations keep their meaning.
+ */
 export const CAMPAIGN_TYPES = [
   'content_syndication',
   'email_marketing',

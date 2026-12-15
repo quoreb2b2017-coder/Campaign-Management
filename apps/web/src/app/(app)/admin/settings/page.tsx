@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { PageHeader } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
-import { Field, Input } from '@/components/ui/form';
+import { Field, Input, Switch } from '@/components/ui/form';
 import { DefinitionList, Skeleton } from '@/components/ui/misc';
 import { api, errorMessage } from '@/lib/api';
 import { useCan } from '@/lib/auth';
@@ -29,7 +29,7 @@ export default function SettingsPage() {
     onSuccess: () => { toast.success('Settings saved'); qc.invalidateQueries({ queryKey: ['settings'] }); },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const addDept = useMutation({ mutationFn: () => api.post('/admin/departments', { name: dept }), onSuccess: () => { toast.success(`Department "${dept}" added`); setDept(''); qc.invalidateQueries({ queryKey: ['departments'] }); }, onError: (e) => toast.error(errorMessage(e)) });
+  const addDept = useMutation({ mutationFn: () => api.post('/admin/departments', { name: dept }), onSuccess: () => { setDept(''); qc.invalidateQueries({ queryKey: ['departments'] }); }, onError: (e) => toast.error(errorMessage(e)) });
   if (!s) return <Skeleton className="h-96" />;
   const num = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: e.target.value === '' ? '' : Number(e.target.value) } as Settings);
   return (
@@ -51,6 +51,7 @@ export default function SettingsPage() {
               <Field label="QA review SLA (hours)" hint="Leads waiting longer are flagged in the QA queue"><Input type="number" value={s.qaSlaHours} onChange={num('qaSlaHours')} disabled={!manage} /></Field>
               <Field label="Calling window start" hint="Prospect local time"><Input type="time" value={s.callingWindowStart} onChange={(e) => setS({ ...s, callingWindowStart: e.target.value })} disabled={!manage} /></Field>
               <Field label="Calling window end"><Input type="time" value={s.callingWindowEnd} onChange={(e) => setS({ ...s, callingWindowEnd: e.target.value })} disabled={!manage} /></Field>
+              <Field label="Data QC separation of duties" hint="When on, people who uploaded, processed or proposed data cannot approve it in data QC" className="sm:col-span-2"><Switch checked={s.dataQcSeparation !== false} onChange={(v) => setS({ ...s, dataQcSeparation: v })} disabled={!manage} label={s.dataQcSeparation !== false ? 'On (recommended)' : 'Off'} /></Field>
             </CardBody>
           </Card>
         </div>

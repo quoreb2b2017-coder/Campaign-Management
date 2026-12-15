@@ -31,8 +31,10 @@ import { DB, Executor, num, rows } from '../common/db';
 import { AppError, notFound, offset, paginate, ZodPipe } from '../common/http';
 import { flattenLead } from '../common/lead-record';
 import { leadScopeSql, maskEmail, maskPhone } from '../common/scope';
-import { audit, campaignEvent, JobsService, leadEvent, randomCode, StorageService, serverless } from '../common/services';
+import { audit, campaignEvent, JobsService, leadEvent, randomCode, serverless, StorageService } from '../common/services';
 import { uploadOptions } from './documents';
+import { ScreeningService } from './data-intelligence/screening';
+import { displayHint, matchKey } from './data-intelligence/shared';
 
 const ALIASES = Object.fromEntries(SYSTEM_FIELDS.map((f) => [f.key, f.aliases ?? []]));
 export const hashEmail = (e: string) => createHash('sha256').update(e.trim().toLowerCase()).digest('hex');
@@ -79,11 +81,11 @@ export class ImportService implements OnModuleInit {
     @Inject(DB) private db: Database,
     private storage: StorageService,
     private jobs: JobsService,
+    private screening: ScreeningService,
   ) {}
 
   onModuleInit() {
     this.jobs.register('imports', {
-      // Takes the oldest queued import; SKIP LOCKED keeps two processes from taking the same one.
       claim: async () => {
         const r = await rows<{ id: string }>(
           this.db,
@@ -106,19 +108,27 @@ export class ImportService implements OnModuleInit {
     try {
       const { rows: data } = await parseTable(await this.storage.get(job.fileKey), job.fileName);
       const mapping = job.mapping as Record<string, string>;
-      const sup = await rows<{ kind: string; value: string }>(this.db, sql`select kind, value from suppressions where tenant_id = ${job.tenantId} and (client_id is null or client_id = ${camp.clientId})`);
-      const supEmails = new Set(sup.filter((s) => s.kind === 'email').map((s) => s.value));
-      const supDomains = new Set(sup.filter((s) => s.kind === 'domain').map((s) => s.value));
       await this.db.update(importJobs).set({ totalRows: data.length }).where(eq(importJobs.id, job.id));
 
       const CHUNK = 500;
       for (let start = 0; start < data.length; start += CHUNK) {
         const chunk = data.slice(start, start + CHUNK);
+        // Suppression and DNC vaults are checked per chunk (emails, phones, domains; global/client/campaign scope).
+        const recsOf = chunk.map((row) => {
+          const rec: Record<string, string> = {};
+          for (const [h, key] of Object.entries(mapping)) if (row[h] !== undefined) rec[key] = String(row[h]).trim();
+          return rec;
+        });
+        const vals = recsOf.map((rec) => {
+          const v = this.screening.contactValues({ email: normalizeEmail(rec.business_email), directPhone: rec.direct_phone || null, mobilePhone: rec.mobile_phone || null, country: rec.country || null });
+          const site = normalizeDomain(rec.company_website);
+          return { ...v, domains: site ? [...v.domains, site] : v.domains };
+        });
+        const tags = await this.screening.matchTags(this.db, job.tenantId, { emails: vals.flatMap((v) => v.emails), phones: vals.flatMap((v) => v.phones), domains: vals.flatMap((v) => v.domains) }, { clientId: camp.clientId, campaignId: camp.id });
         await this.db.transaction(async (tx) => {
           for (let i = 0; i < chunk.length; i++) {
             const rowNo = start + i + 2;
-            const rec: Record<string, string> = {};
-            for (const [h, key] of Object.entries(mapping)) if (chunk[i][h] !== undefined) rec[key] = String(chunk[i][h]).trim();
+            const rec = recsOf[i];
             const email = normalizeEmail(rec.business_email);
             if (!email) {
               errors.push({ row: rowNo, message: 'Missing or invalid email' });
@@ -126,7 +136,13 @@ export class ImportService implements OnModuleInit {
             }
             const domain = normalizeDomain(rec.company_website) ?? emailDomain(email);
             const h = hashEmail(email);
-            if (supEmails.has(h) || (domain && supDomains.has(domain))) {
+            const v = vals[i];
+            const hits = [...v.emails.map((e) => `email:${e}`), ...v.phones.map((p) => `phone:${p}`), ...v.domains.map((d) => `domain:${d}`), ...(domain ? [`domain:${domain}`] : [])].flatMap((t) => tags.get(t) ?? []);
+            if (hits.some((m) => m.vault === 'dnc')) {
+              errors.push({ row: rowNo, message: `${email} is on a do-not-contact list` });
+              continue;
+            }
+            if (hits.length) {
               errors.push({ row: rowNo, message: `${email} is on a suppression list` });
               continue;
             }
@@ -200,6 +216,7 @@ export class LeadsController {
     @Inject(DB) private db: Database,
     private storage: StorageService,
     private jobs: JobsService,
+    private screening: ScreeningService,
   ) {}
 
   @Get('leads')
@@ -350,7 +367,6 @@ export class LeadsController {
   async importJob(@CurrentUser() me: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
     const j = (await this.db.select().from(importJobs).where(and(eq(importJobs.id, id), eq(importJobs.tenantId, me.tenantId))))[0];
     if (!j) throw notFound('Import');
-    // On Vercel nothing polls between requests: a status check also nudges a job that is still waiting.
     if (serverless && j.status === 'queued') await this.jobs.enqueue('imports');
     return j;
   }
@@ -398,19 +414,22 @@ export class LeadsController {
 
   @Get('suppressions')
   @RequirePermissions('leads.import')
-  async listSuppressions(@CurrentUser() me: RequestUser, @Query('clientId') clientId?: string) {
-    const cond = clientId ? sql` and s.client_id = ${clientId}` : sql``;
-    const list = await rows(this.db, sql`select s.id, s.kind, case when s.kind = 'email' then '(hashed email)' else s.value end as value, s.reason, s.created_at "createdAt", cl.name client, u.full_name "createdBy" from suppressions s left join clients cl on cl.id = s.client_id left join users u on u.id = s.created_by where s.tenant_id = ${me.tenantId}${cond} order by s.created_at desc limit 1000`);
-    const [{ n }] = await rows<{ n: number }>(this.db, sql`select count(*)::int n from suppressions where tenant_id = ${me.tenantId}`);
+  async listSuppressions(@CurrentUser() me: RequestUser, @Query('clientId') clientId?: string, @Query('campaignId') campaignId?: string, @Query('status') status?: string) {
+    const cond = sql`${clientId ? sql` and s.client_id = ${clientId}` : sql``}${campaignId ? sql` and s.campaign_id = ${campaignId}` : sql``} and s.status = ${status === 'inactive' ? 'inactive' : 'active'}`;
+    const list = await rows(this.db, sql`select s.id, s.kind, case when s.kind = 'domain' then s.value else coalesce(s.display_hint, '(hashed ' || s.kind || ')') end as value, s.reason, s.source, s.jurisdiction, s.status,
+      s.created_at "createdAt", cl.name client, c.code campaign, u.full_name "createdBy", s.deactivated_at "deactivatedAt", s.deactivation_reason "deactivationReason"
+      from suppressions s left join clients cl on cl.id = s.client_id left join campaigns c on c.id = s.campaign_id left join users u on u.id = s.created_by where s.tenant_id = ${me.tenantId}${cond} order by s.created_at desc limit 1000`);
+    const [{ n }] = await rows<{ n: number }>(this.db, sql`select count(*)::int n from suppressions s where s.tenant_id = ${me.tenantId}${cond}`);
     return { items: list, total: n };
   }
 
   @Post('suppressions')
   @RequirePermissions('leads.import')
-  async addSuppression(@CurrentUser() me: RequestUser, @Body(new ZodPipe(z.object({ value: z.string().trim().min(3), clientId: z.string().uuid().optional().nullable(), reason: z.string().max(200).optional() }))) body: { value: string; clientId?: string | null; reason?: string }) {
-    const entries = this.suppressionEntries([body.value]);
-    if (!entries.length) throw new AppError('INVALID', 'Enter an email address or a domain');
-    await this.saveSuppressions(me, entries, body.clientId ?? null, body.reason);
+  async addSuppression(@CurrentUser() me: RequestUser, @Body(new ZodPipe(z.object({ value: z.string().trim().min(3), clientId: z.string().uuid().optional().nullable(), campaignId: z.string().uuid().optional().nullable(), country: z.string().max(60).optional().nullable(), reason: z.string().max(200).optional(), source: z.string().max(60).optional(), jurisdiction: z.string().max(60).optional().nullable() }))) body: { value: string; clientId?: string | null; campaignId?: string | null; country?: string | null; reason?: string; source?: string; jurisdiction?: string | null }) {
+    const entries = this.suppressionEntries([body.value], body.country ?? null);
+    if (!entries.length) throw new AppError('INVALID', 'Enter an email address, a domain, or a phone number in international format (+…)');
+    const scope = await this.suppressionScope(me, body.clientId ?? null, body.campaignId ?? null);
+    await this.saveSuppressions(me, entries, scope, body.reason, body.source, body.jurisdiction);
     return { added: entries.length };
   }
 
@@ -421,49 +440,86 @@ export class LeadsController {
     if (!file) throw new AppError('NO_FILE', 'Attach a CSV or XLSX file');
     const { rows: data } = await parseTable(file.buffer, file.originalname);
     const values = data.flatMap((r) => Object.values(r));
-    const entries = this.suppressionEntries(values);
-    await this.saveSuppressions(me, entries, raw.clientId || null, raw.reason || file.originalname);
+    const entries = this.suppressionEntries(values, raw.country || null);
+    const scope = await this.suppressionScope(me, raw.clientId || null, raw.campaignId || null);
+    await this.saveSuppressions(me, entries, scope, raw.reason || file.originalname, raw.source || 'client_list', raw.jurisdiction || null);
     // Leads already in flight for affected contacts are closed so nothing suppressed can be delivered.
-    const closed = await rows<{ n: number }>(this.db, sql`with hit as (
-        select l.id from leads l join contacts ct on ct.id = l.contact_id join campaigns c on c.id = l.campaign_id
-        where l.tenant_id = ${me.tenantId} and l.stage not in ('closed','client_review') and exists (
-          select 1 from suppressions s where s.tenant_id = l.tenant_id and (s.client_id is null or s.client_id = c.client_id)
-          and ((s.kind = 'email' and s.value = ct.email_hash) or (s.kind = 'domain' and s.value = split_part(ct.email, '@', 2)))))
-      update leads set stage = 'closed', stage_status = 'failed', close_reason = 'suppressed', updated_at = now() where id in (select id from hit) returning 1 as n`);
-    return { added: entries.length, leadsClosed: closed.length };
+    const affected = await rows<{ id: string; contact_id: string; client_id: string; campaign_id: string }>(this.db, sql`select l.id, l.contact_id, c.client_id, l.campaign_id from leads l join campaigns c on c.id = l.campaign_id
+      where l.tenant_id = ${me.tenantId} and l.stage not in ('closed','client_review')${scope.campaignId ? sql` and l.campaign_id = ${scope.campaignId}` : scope.clientId ? sql` and c.client_id = ${scope.clientId}` : sql``} limit 200000`);
+    const byCampaign = new Map<string, typeof affected>();
+    for (const a of affected) byCampaign.set(a.campaign_id, [...(byCampaign.get(a.campaign_id) ?? []), a]);
+    const toClose: string[] = [];
+    for (const [cid, group] of byCampaign) {
+      for (let i = 0; i < group.length; i += 2000) {
+        const part = group.slice(i, i + 2000);
+        const res = await this.screening.screenLeadContacts(this.db, { tenantId: me.tenantId, scope: { clientId: part[0].client_id, campaignId: cid }, items: part.map((p) => ({ contactId: p.contact_id, leadId: p.id })), stage: 'manual', actorId: me.id, record: false });
+        for (const p of part) if (res.get(p.contact_id)?.result === 'suppressed') toClose.push(p.id);
+      }
+    }
+    for (let i = 0; i < toClose.length; i += 1000) await this.db.update(leads).set({ stage: 'closed', stageStatus: 'failed', closeReason: 'suppressed', updatedAt: new Date() }).where(inArray(leads.id, toClose.slice(i, i + 1000)));
+    return { added: entries.length, leadsClosed: toClose.length };
   }
 
+  /** Entries are never deleted: removal deactivates the entry and keeps who, when and why. */
   @Delete('suppressions/:id')
   @RequirePermissions('leads.import', 'admin.settings.manage')
-  async removeSuppression(@CurrentUser() me: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
-    await this.db.delete(suppressions).where(and(eq(suppressions.id, id), eq(suppressions.tenantId, me.tenantId)));
-    await audit(this.db, { tenantId: me.tenantId, actorId: me.id, action: 'suppression.remove', entityType: 'suppression', entityId: id });
+  async removeSuppression(@CurrentUser() me: RequestUser, @Param('id', ParseUUIDPipe) id: string, @Query('reason') reason?: string) {
+    const r = await this.db.update(suppressions).set({ status: 'inactive', deactivatedBy: me.id, deactivatedAt: new Date(), deactivationReason: (reason ?? 'Removed from suppression list').slice(0, 500) })
+      .where(and(eq(suppressions.id, id), eq(suppressions.tenantId, me.tenantId), eq(suppressions.status, 'active'))).returning({ id: suppressions.id });
+    if (!r.length) throw notFound('Active suppression entry');
+    await audit(this.db, { tenantId: me.tenantId, actorId: me.id, action: 'suppression.remove', entityType: 'suppression', entityId: id, summary: reason ?? 'deactivated' });
     return { ok: true };
   }
 
-  private suppressionEntries(values: string[]) {
-    const out: Array<{ kind: 'email' | 'domain'; value: string }> = [];
-    for (const v of values) {
+  private async suppressionScope(me: RequestUser, clientId: string | null, campaignId: string | null) {
+    if (campaignId) {
+      const c = await rows<{ client_id: string }>(this.db, sql`select client_id from campaigns where id = ${campaignId} and tenant_id = ${me.tenantId}`);
+      if (!c.length) throw notFound('Campaign');
+      return { clientId: null, campaignId };
+    }
+    if (clientId && !(await rows(this.db, sql`select 1 from clients where id = ${clientId} and tenant_id = ${me.tenantId}`)).length) throw notFound('Client');
+    return { clientId, campaignId: null };
+  }
+
+  private suppressionEntries(values: string[], country: string | null) {
+    const out: Array<{ kind: 'email' | 'domain' | 'phone'; value: string; matchKey: string | null; displayHint: string | null; email?: string }> = [];
+    const seen = new Set<string>();
+    for (const raw of values) {
+      const v = String(raw ?? '').trim();
+      if (!v) continue;
       const e = normalizeEmail(v);
-      if (e) out.push({ kind: 'email', value: hashEmail(e) });
-      else {
+      let entry: (typeof out)[number] | null = null;
+      if (e) entry = { kind: 'email', value: hashEmail(e), matchKey: matchKey('email', e), displayHint: displayHint('email', e), email: e };
+      else if (/^[+(]?[\d\s().-]{7,}$/.test(v)) {
+        const p = this.phoneOf(v, country);
+        if (p) entry = { kind: 'phone', value: displayHint('phone', p), matchKey: matchKey('phone', p), displayHint: displayHint('phone', p) };
+      } else {
         const d = normalizeDomain(v);
-        if (d) out.push({ kind: 'domain', value: d });
+        if (d) entry = { kind: 'domain', value: d, matchKey: null, displayHint: d };
+      }
+      if (entry && !seen.has(entry.kind + entry.value + entry.matchKey)) {
+        seen.add(entry.kind + entry.value + entry.matchKey);
+        out.push(entry);
       }
     }
     return out;
   }
 
-  private async saveSuppressions(me: RequestUser, entries: Array<{ kind: string; value: string }>, clientId: string | null, reason?: string) {
+  private phoneOf(v: string, country: string | null): string | null {
+    const r = this.screening.contactValues({ email: null, directPhone: v, mobilePhone: null, country });
+    return r.phones[0] ?? null;
+  }
+
+  private async saveSuppressions(me: RequestUser, entries: ReturnType<LeadsController['suppressionEntries']>, scope: { clientId: string | null; campaignId: string | null }, reason?: string, source?: string, jurisdiction?: string | null) {
     for (let i = 0; i < entries.length; i += 1000) {
-      await this.db.insert(suppressions).values(entries.slice(i, i + 1000).map((e) => ({ id: uuidv7(), tenantId: me.tenantId, clientId, kind: e.kind, value: e.value, reason: reason ?? null, createdBy: me.id })));
+      await this.db.insert(suppressions).values(entries.slice(i, i + 1000).map((e) => ({ id: uuidv7(), tenantId: me.tenantId, clientId: scope.clientId, campaignId: scope.campaignId, kind: e.kind, value: e.value, matchKey: e.matchKey, displayHint: e.displayHint, source: source ?? 'manual', jurisdiction: jurisdiction ?? null, reason: reason ?? null, createdBy: me.id })));
     }
-    // Emails are stored only as SHA-256 hashes; contacts that match are flagged as DNC when global.
-    if (!clientId) {
+    // Emails are stored only as hashes; contacts that match are flagged as DNC when global.
+    if (!scope.clientId && !scope.campaignId) {
       const hashes = entries.filter((e) => e.kind === 'email').map((e) => e.value);
       for (let i = 0; i < hashes.length; i += 1000) await this.db.update(contacts).set({ isDnc: true }).where(and(eq(contacts.tenantId, me.tenantId), inArray(contacts.emailHash, hashes.slice(i, i + 1000))));
     }
-    await audit(this.db, { tenantId: me.tenantId, actorId: me.id, action: 'suppression.add', entityType: 'suppression', summary: `${entries.length} entries${clientId ? ' (client)' : ' (global)'}` });
+    await audit(this.db, { tenantId: me.tenantId, actorId: me.id, action: 'suppression.add', entityType: 'suppression', summary: `${entries.length} entries (${scope.campaignId ? 'campaign' : scope.clientId ? 'client' : 'global'})` });
   }
 }
 

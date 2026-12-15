@@ -1,23 +1,12 @@
+import { ensureCampaignCatalogue } from './catalogue-seed';
 import { hash } from '@node-rs/argon2';
-import { DEFAULT_ROLES, DEFAULT_SETTINGS, grantToTuple } from '@leadsmatics/contracts';
+import { DEFAULT_ROLES, DEFAULT_SETTINGS, DEPARTMENTS, grantToTuple, SYNC_NEW_PERMISSIONS } from '@leadsmatics/contracts';
 import { and, eq } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 import type { Database } from './client';
-import { deliverySchemas, deliverySchemaVersions, departments, fieldMappings, rolePermissions, roles, tenants, userRoles, users } from './schema';
+import { deliverySchemas, deliverySchemaVersions, departments, fieldMappings, rolePermissions, roles, roleSyncLedger, tenants, userRoles, users } from './schema';
 
-export const DEFAULT_DEPARTMENTS = [
-  'Management',
-  'Sales & Business Development',
-  'Account Management',
-  'Campaign Operations',
-  'Database & Audience Development',
-  'Email Marketing',
-  'Telemarketing',
-  'SDR / Lead Qualification',
-  'Quality Assurance',
-  'Data Validation',
-  'Reporting & Finance',
-];
+export const DEFAULT_DEPARTMENTS: readonly string[] = DEPARTMENTS;
 
 export interface SeedOptions {
   tenantName: string;
@@ -34,32 +23,15 @@ export async function seedTenant(db: Database, opts: SeedOptions) {
   }
   const tenantId = tenant.id;
 
-  for (const name of DEFAULT_DEPARTMENTS) {
-    await db.insert(departments).values({ id: uuidv7(), tenantId, name }).onConflictDoNothing();
-  }
-
-  const roleIds: Record<string, string> = {};
-  for (const def of DEFAULT_ROLES) {
-    let role = (await db.select().from(roles).where(and(eq(roles.tenantId, tenantId), eq(roles.key, def.key))).limit(1))[0];
-    if (!role) {
-      [role] = await db
-        .insert(roles)
-        .values({ id: uuidv7(), tenantId, key: def.key, name: def.name, description: def.description, isSystem: true })
-        .returning();
-      await db.insert(rolePermissions).values(
-        def.grants.map((g) => {
-          const [key, scope] = grantToTuple(g);
-          return { roleId: role.id, permissionKey: key, scope };
-        }),
-      );
-    }
-    roleIds[def.key] = role.id;
-  }
-
+  await syncDefaultRoles(db, tenantId);
+  const roleIds: Record<string, string> = Object.fromEntries(
+    (await db.select({ id: roles.id, key: roles.key }).from(roles).where(and(eq(roles.tenantId, tenantId), eq(roles.isSystem, true)))).map((r) => [r.key!, r.id]),
+  );
+  await ensureCampaignCatalogue(db, tenantId);
   const email = opts.adminEmail.trim().toLowerCase();
   const existing = (await db.select().from(users).where(and(eq(users.tenantId, tenantId), eq(users.email, email))).limit(1))[0];
   if (!existing) {
-    const mgmt = (await db.select().from(departments).where(and(eq(departments.tenantId, tenantId), eq(departments.name, 'Management'))))[0];
+    const mgmt = (await db.select().from(departments).where(and(eq(departments.tenantId, tenantId), eq(departments.name, 'Administration & IT'))))[0];
     const [admin] = await db
       .insert(users)
       .values({
@@ -127,4 +99,82 @@ async function seedDeliveryTemplates(db: Database, tenantId: string, createdBy: 
       t.mappings.map((m, i) => ({ id: uuidv7(), schemaVersionId: versionId, position: i, clientColumn: m.col, sourceFieldKey: m.key ?? null, staticValue: m.staticValue ?? null, transform: m.transform ?? null, isMandatory: !!m.mandatory })),
     );
   }
+}
+
+
+/**
+ * Brings an existing tenant's roles up to date after a release adds roles or permissions. Idempotent.
+ * - Default roles that do not exist yet are created with their full grant list.
+ * - Existing system roles receive only the grants whose permission key starts with one of `newPrefixes`, so
+ *   permissions an administrator deliberately removed from older sets are not put back.
+ */
+export interface RoleDrift {
+  role: string;
+  /** Default grants not on the role and never applied: added by sync only for newly introduced permissions. */
+  missing: string[];
+  /** Default grants an administrator removed after sync applied them; never re-added. */
+  removedByAdmin: string[];
+  /** Grants on the role with a different scope from the default. */
+  scopeDiffers: string[];
+  /** Grants on the role that the default does not have. */
+  extra: string[];
+}
+
+const isNewPermission = (key: string) => SYNC_NEW_PERMISSIONS.some((p) => (p.endsWith('.') ? key.startsWith(p) : key === p));
+
+/**
+ * `db:sync-roles`: creates missing departments and default roles, and applies newly introduced default permissions
+ * to existing system roles exactly once (recorded in role_sync_ledger). It never removes a grant, never changes a
+ * scope and never touches custom roles; differences are reported instead. With `dryRun` nothing is written.
+ */
+export async function syncDefaultRoles(db: Database, tenantId: string, opts: { dryRun?: boolean } = {}) {
+  const changes: string[] = [];
+  const drift: RoleDrift[] = [];
+  const deps = new Map<string, string>();
+  for (const name of DEPARTMENTS) {
+    if (!opts.dryRun) await db.insert(departments).values({ id: uuidv7(), tenantId, name }).onConflictDoNothing();
+  }
+  for (const d of await db.select().from(departments).where(eq(departments.tenantId, tenantId))) deps.set(d.name, d.id);
+
+  for (const def of DEFAULT_ROLES) {
+    const departmentId = deps.get(def.department) ?? null;
+    let role = (await db.select().from(roles).where(and(eq(roles.tenantId, tenantId), eq(roles.key, def.key))).limit(1))[0];
+    const tuples = def.grants.map(grantToTuple);
+    if (!role) {
+      if (opts.dryRun) { changes.push(`would create role ${def.key}`); continue; }
+      [role] = await db.insert(roles).values({ id: uuidv7(), tenantId, key: def.key, name: def.name, description: def.description, isSystem: true, departmentId }).onConflictDoNothing().returning();
+      if (!role) { changes.push(`role ${def.key} skipped: a custom role already uses the name "${def.name}"`); continue; }
+      await db.insert(rolePermissions).values(tuples.map(([key, scope]) => ({ roleId: role.id, permissionKey: key, scope })));
+      await db.insert(roleSyncLedger).values(tuples.map(([key]) => ({ roleId: role.id, permissionKey: key }))).onConflictDoNothing();
+      changes.push(`role ${def.key}`);
+      continue;
+    }
+    if (!role.isSystem) continue;
+    if (!role.departmentId && departmentId && !opts.dryRun) await db.update(roles).set({ departmentId }).where(eq(roles.id, role.id));
+
+    const have = new Map((await db.select().from(rolePermissions).where(eq(rolePermissions.roleId, role.id))).map((r) => [r.permissionKey, r.scope]));
+    const ledger = new Set((await db.select({ k: roleSyncLedger.permissionKey }).from(roleSyncLedger).where(eq(roleSyncLedger.roleId, role.id))).map((r) => r.k));
+    const d: RoleDrift = { role: def.key, missing: [], removedByAdmin: [], scopeDiffers: [], extra: [] };
+    const toAdd: Array<[string, string]> = [];
+    for (const [key, scope] of tuples) {
+      if (have.has(key)) {
+        if (have.get(key) !== scope) d.scopeDiffers.push(`${key}: ${have.get(key)} (default ${scope})`);
+        if (!ledger.has(key) && !opts.dryRun) await db.insert(roleSyncLedger).values({ roleId: role.id, permissionKey: key }).onConflictDoNothing();
+      } else if (ledger.has(key)) d.removedByAdmin.push(key);
+      else if (isNewPermission(key)) toAdd.push([key, scope]);
+      else d.missing.push(`${key}:${scope}`);
+    }
+    const defaults = new Set<string>(tuples.map(([k]) => k));
+    for (const k of have.keys()) if (!defaults.has(k)) d.extra.push(`${k}:${have.get(k)}`);
+    if (toAdd.length) {
+      if (opts.dryRun) d.missing.push(...toAdd.map(([k, s]) => `${k}:${s} (would be added)`));
+      else {
+        await db.insert(rolePermissions).values(toAdd.map(([key, scope]) => ({ roleId: role.id, permissionKey: key, scope }))).onConflictDoNothing();
+        await db.insert(roleSyncLedger).values(toAdd.map(([key]) => ({ roleId: role.id, permissionKey: key }))).onConflictDoNothing();
+        changes.push(`${def.key}: ${toAdd.length} grant(s) (${toAdd.map(([k]) => k).join(', ')})`);
+      }
+    }
+    if (d.missing.length || d.removedByAdmin.length || d.scopeDiffers.length || d.extra.length) drift.push(d);
+  }
+  return Object.assign(changes, { drift });
 }

@@ -26,8 +26,9 @@ const VALIDATION_LABELS: Record<string, string> = {
 };
 const OPS_LABELS: Record<string, string> = {
   oneContactPerOrganization: 'One contact per organisation', talEnforcement: 'Target account list enforcement',
-  suppressionEnforcement: 'Suppression list enforcement', exclusionDomainEnforcement: 'Exclusion domain enforcement',
+  exclusionDomainEnforcement: 'Exclusion domain enforcement',
 };
+const COMPONENT_REQS = ['mandatory', 'optional', 'conditional'] as const;
 
 export function SpecTab({ c }: { c: any }) {
   const can = useCan();
@@ -85,8 +86,23 @@ export function SpecTab({ c }: { c: any }) {
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title="B. Qualification requirements" />
+          <CardHeader title="B. Qualification requirements" description={q.model ? `Qualification model: ${q.model.label}. Components below apply to this campaign only; the catalogue model is not changed.` : 'No qualification model is set for this campaign.'} />
           <CardBody className="grid gap-4 md:grid-cols-2">
+            {Array.isArray(q.components) && q.components.length > 0 && (
+              <div className="space-y-2 md:col-span-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{q.model?.label ?? 'Qualification'} components</p>
+                {q.components.map((comp: any, i: number) => {
+                  const upd = (patch: object) => setQ({ components: q.components.map((x: any, j: number) => (j === i ? { ...x, ...patch } : x)) });
+                  return (
+                    <div key={comp.key} className="grid items-center gap-2 rounded-md border border-slate-200 px-3 py-2 sm:grid-cols-[1fr_150px]">
+                      <div><p className="text-sm font-medium text-slate-800">{comp.label}</p>{comp.guidance && <p className="text-xs text-slate-500">{comp.guidance}</p>}</div>
+                      <Select value={comp.requirement} onChange={(e) => upd({ requirement: e.target.value })} disabled={!editable} aria-label={`${comp.label} requirement`}>{COMPONENT_REQS.map((r) => <option key={r} value={r}>{humanize(r)}</option>)}</Select>
+                      {comp.requirement === 'conditional' && <Input className="sm:col-span-2" value={comp.condition ?? ''} onChange={(e) => upd({ condition: e.target.value })} placeholder="Condition, e.g. Only for deals above $50k" disabled={!editable} aria-label={`${comp.label} condition`} />}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <Field label="Minimum seniority"><Input value={q.minimumSeniority ?? ''} onChange={(e) => setQ({ minimumSeniority: e.target.value })} disabled={!editable} /></Field>
             <Field label="Minimum company size"><Input value={q.minimumCompanySize ?? ''} onChange={(e) => setQ({ minimumCompanySize: e.target.value })} disabled={!editable} /></Field>
             <Field label="Required industries"><TagInput value={q.requiredIndustries ?? []} onChange={(v) => setQ({ requiredIndustries: v })} /></Field>
@@ -110,6 +126,7 @@ export function SpecTab({ c }: { c: any }) {
           <Card>
             <CardHeader title="D. Operational requirements" />
             <CardBody className="space-y-3">
+              <p className="text-xs text-slate-500">Suppression lists are switched per campaign under Edit → Suppression &amp; compliance; the global DNC always applies.</p>
               {Object.entries(OPS_LABELS).map(([k, label]) => (
                 <Switch key={k} label={label} checked={!!spec.operational[k]} disabled={!editable} onChange={(v) => setSpec({ ...spec, operational: { ...spec.operational, [k]: v } })} />
               ))}

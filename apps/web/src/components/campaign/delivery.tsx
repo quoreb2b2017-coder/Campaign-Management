@@ -78,7 +78,7 @@ export function BatchesTable({ campaignId }: { campaignId?: string }) {
         ...(!campaignId ? [{ header: 'Campaign', id: 'campaign', cell: ({ row }: any) => <div><p className="font-medium">{row.original.campaignName}</p><p className="font-mono text-2xs text-slate-500">{row.original.campaignCode}</p></div> }, { header: 'Client', accessorKey: 'client' }] : []),
         { header: 'Status', id: 'status', cell: ({ row }) => <StatusBadge value={row.original.status} /> },
         { header: 'Leads', id: 'leads', cell: ({ row }) => fmtNumber(row.original.leadCount) },
-        { header: 'Client decision', id: 'client', cell: ({ row: { original: b } }) => b.status === 'released' ? <span className="text-xs"><StatusBadge value={b.clientStatus} /> {b.accepted} ✓ · {b.rejected} ✗</span> : '—' },
+        { header: 'Client decision', id: 'clientDecision', cell: ({ row: { original: b } }) => b.status === 'released' ? <span className="text-xs"><StatusBadge value={b.clientStatus} /> {b.accepted} ✓ · {b.rejected} ✗</span> : '—' },
         { header: 'Format', id: 'format', cell: ({ row }) => <span className="text-xs">{row.original.schemaName} v{row.original.schemaVersionNo}</span> },
         { header: 'Method', id: 'method', cell: ({ row }) => humanize(row.original.deliveryMethod) },
         { header: 'Created', id: 'created', cell: ({ row }) => <span className="text-xs">{fmtDateTime(row.original.createdAt)} · {row.original.generatedBy}</span> },

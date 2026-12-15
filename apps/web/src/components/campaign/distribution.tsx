@@ -53,8 +53,8 @@ export function DistributionTab({ c }: { c: any }) {
 
   const save = useMutation({ mutationFn: () => api.post(`/campaigns/${c.id}/allocations`, body()), onSuccess: () => { toast.success('Allocation saved; people notified'); setPlan(false); setLines([{ kind: 'user', id: '' }]); setTotal(0); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
   const requestEx = useMutation({ mutationFn: () => api.post(`/campaigns/${c.id}/allocation-exceptions`, ex), onSuccess: () => { toast.success('Exception requested from Management'); setExOpen(false); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
-  const decide = useMutation({ mutationFn: ({ id, approve }: { id: string; approve: boolean }) => api.post(`/allocation-exceptions/${id}/decide`, { approve }), onSuccess: (_r, v) => { toast.success(v.approve ? 'Exception approved' : 'Exception rejected'); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
-  const patch = useMutation({ mutationFn: ({ id, status }: { id: string; status: string }) => api.patch(`/allocations/${id}`, { status }), onSuccess: (_r, v) => { toast.success(`Allocation ${v.status}`); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
+  const decide = useMutation({ mutationFn: ({ id, approve }: { id: string; approve: boolean }) => api.post(`/allocation-exceptions/${id}/decide`, { approve }), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
+  const patch = useMutation({ mutationFn: ({ id, status }: { id: string; status: string }) => api.patch(`/allocations/${id}`, { status }), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const doAssign = useMutation({ mutationFn: () => api.post(`/campaigns/${c.id}/assign`, assign), onSuccess: (r) => { toast.success(`${r.assigned} leads assigned`); setAssign(null); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
 
   if (isLoading || !data) return <Skeleton className="h-80" />;

@@ -9,7 +9,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate": "drizzle-kit generate",
     "migrate": "node --env-file-if-exists=../../.env dist/migrate.js",
-    "seed": "node --env-file-if-exists=../../.env dist/seed.js"
+    "seed": "node --env-file-if-exists=../../.env dist/seed.js",
+    "sync-roles": "node --env-file-if-exists=../../.env dist/sync-roles.js"
   },
   "dependencies": {
     "@leadsmatics/contracts": "0.1.0",

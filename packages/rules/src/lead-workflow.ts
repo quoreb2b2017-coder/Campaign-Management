@@ -1,4 +1,4 @@
-import type { CampaignType, Disposition, LeadStage, StageStatus } from '@leadsmatics/contracts';
+import type { Disposition, LeadStage, StageStatus } from '@leadsmatics/contracts';
 
 /** Pipeline order of the working stages (closed is the exit, outside the order). */
 export const PIPELINE: LeadStage[] = [
@@ -16,8 +16,12 @@ export const PIPELINE: LeadStage[] = [
 
 const ALL = PIPELINE;
 
-/** Workflow template per campaign type: which stages run. Editable per campaign. */
-export function workflowForType(type: CampaignType): LeadStage[] {
+/**
+ * Workflow template for a campaign type: which stages run. A catalogue type can define its own stage list
+ * (`configured`); otherwise the built-in template for the historical type codes applies. Editable per campaign.
+ */
+export function workflowForType(type: string, configured?: readonly string[] | null): LeadStage[] {
+  if (configured?.length) return normalizeWorkflow(configured.filter((s): s is LeadStage => (PIPELINE as string[]).includes(s)));
   switch (type) {
     case 'content_syndication':
     case 'email_marketing':

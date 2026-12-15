@@ -22,6 +22,55 @@
       "when": 1794551725901,
       "tag": "0002_suppressions",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797193331284,
+      "tag": "0003_dice_core",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797193335712,
+      "tag": "0004_dice_sql",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797193440358,
+      "tag": "0005_dice_overrides",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797220350552,
+      "tag": "0006_campaign_catalogue",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797220386076,
+      "tag": "0007_campaign_catalogue_sql",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797287614265,
+      "tag": "0008_rbac_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797287629003,
+      "tag": "0009_rbac_foundation_sql",
+      "breakpoints": true
     }
   ]
 }

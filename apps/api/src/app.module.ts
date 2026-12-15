@@ -8,7 +8,10 @@ import { JobsService, StorageService } from './common/services';
 import { AdminModule } from './modules/admin';
 import { AuthModule } from './modules/auth';
 import { CampaignsModule } from './modules/campaigns';
+import { CatalogueModule } from './modules/catalogue';
 import { ClientsModule } from './modules/clients';
+import { ComplianceModule, DataIntelligenceModule, DataIntelligenceWorkerModule } from './modules/data-intelligence';
+import { EndClientsModule } from './modules/end-clients';
 import { DeliveryModule } from './modules/delivery';
 import { DistributionModule } from './modules/distribution';
 import { DocumentsModule } from './modules/documents';
@@ -24,10 +27,13 @@ export class CommonModule {}
   imports: [
     DbModule,
     CommonModule,
+    ComplianceModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 600 }]),
     AuthModule,
     AdminModule,
+    CatalogueModule,
     ClientsModule,
+    EndClientsModule,
     CampaignsModule,
     DocumentsModule,
     LeadsModule,
@@ -35,6 +41,7 @@ export class CommonModule {}
     WorkModule,
     DeliveryModule,
     InsightsModule,
+    DataIntelligenceModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ProblemFilter },
@@ -46,5 +53,5 @@ export class CommonModule {}
 export class AppModule {}
 
 /** The worker process only needs the database, storage and the job handlers. */
-@Module({ imports: [DbModule, CommonModule, LeadsModule] })
+@Module({ imports: [DbModule, CommonModule, ComplianceModule, LeadsModule, DataIntelligenceWorkerModule] })
 export class WorkerModule {}

@@ -1,6 +1,5 @@
 'use client';
 
-import { CAMPAIGN_TYPE_LABELS, CampaignType } from '@leadsmatics/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Copy, Download, MoreHorizontal, Pause, Pencil, Play, Send, Share2, Upload } from 'lucide-react';
 import Link from 'next/link';
@@ -13,6 +12,7 @@ import { DistributionTab } from '@/components/campaign/distribution';
 import { DeliveryFormatTab, DeliveryTab } from '@/components/campaign/delivery';
 import { LeadsTab } from '@/components/campaign/leads';
 import { SpecTab } from '@/components/campaign/spec';
+import { TeamTab } from '@/components/campaign/team';
 import { DocumentsPanel } from '@/components/documents-panel';
 import { ConfirmDialog } from '@/components/confirm';
 import { KpiCard, KpiStrip } from '@/components/kpi';
@@ -57,7 +57,6 @@ export default function CampaignWorkspace() {
   const ack = useMutation({
     mutationFn: () => api.post(`/campaigns/${id}/spec/acknowledge`),
     onSuccess: () => { toast.success('Specification acknowledged'); qc.invalidateQueries({ queryKey: ['campaign', id] }); },
-    onError: (e) => toast.error(errorMessage(e)),
   });
 
   if (error) return <ErrorState message={errorMessage(error)} onRetry={() => refetch()} />;
@@ -82,9 +81,12 @@ export default function CampaignWorkspace() {
             <CampaignStatusBadge status={c.status} />
             <PriorityBadge value={c.priority} />
             <span>·</span>
-            <Link href={`/clients/${c.client.id}`} className="font-medium hover:text-brand-700">{c.client.name}</Link>
+            {c.externalCampaignId && <span className="text-xs">Ref {c.externalCampaignId}</span>}
             <span>·</span>
-            <span>{CAMPAIGN_TYPE_LABELS[c.type as CampaignType]}</span>
+            <Link href={`/clients/${c.client.id}`} className="font-medium hover:text-brand-700" title="Advertiser / direct client">{c.client.name}</Link>
+            {c.endClient && (<><span>for</span><Link href={`/end-clients/${c.endClient.id}`} className="font-medium hover:text-brand-700" title="End client">{c.endClient.name}</Link></>)}
+            <span>·</span>
+            <span>{c.campaignType?.label}{c.qualificationModel ? ` · ${c.qualificationModel.label}` : ''}</span>
             <span>·</span>
             <span>{fmtDate(c.startsOn)} – {fmtDate(c.endsOn)}</span>
             {c.ownerName && (<><span>·</span><span>Owner {c.ownerName}</span></>)}
@@ -153,6 +155,7 @@ export default function CampaignWorkspace() {
           {can('documents.view') && <TabsTrigger value="documents">Documents</TabsTrigger>}
           {can('delivery_schema.view') && <TabsTrigger value="format">Delivery format</TabsTrigger>}
           {can('allocation.view') && <TabsTrigger value="distribution">Distribution</TabsTrigger>}
+          {!isAgent && <TabsTrigger value="team">Team & access</TabsTrigger>}
           {can('leads.view') && !isAgent && <TabsTrigger value="leads" count={c.counts.total}>Leads</TabsTrigger>}
           {can('delivery.view') && <TabsTrigger value="delivery">Delivery</TabsTrigger>}
           <TabsTrigger value="activity">Activity</TabsTrigger>
@@ -164,6 +167,7 @@ export default function CampaignWorkspace() {
         <TabsContent value="documents"><DocumentsPanel campaignId={id} /></TabsContent>
         <TabsContent value="format"><DeliveryFormatTab c={c} /></TabsContent>
         <TabsContent value="distribution"><DistributionTab c={c} /></TabsContent>
+        <TabsContent value="team"><TeamTab c={c} /></TabsContent>
         <TabsContent value="leads"><LeadsTab c={c} openImport={get('import') === '1'} /></TabsContent>
         <TabsContent value="delivery"><DeliveryTab c={c} /></TabsContent>
         <TabsContent value="activity"><ActivityTab id={id} /></TabsContent>

@@ -1,14 +1,18 @@
 'use client';
 
+import type { PermissionKey } from '@leadsmatics/contracts';
+import { ShieldOff } from 'lucide-react';
 import { Suspense, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { Sidebar, Topbar } from '@/components/app-shell';
 import { NavProgress } from '@/components/nav-progress';
 import { MeProvider, useMeQuery } from '@/lib/auth';
+import { routeAllowed } from '@/lib/nav';
 import { cn } from '@/lib/utils';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname();
   const { data: me, isLoading, isError } = useMeQuery();
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
@@ -16,6 +20,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => {
     if (isError) router.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+    if (me?.mustChangePassword) router.replace('/change-password');
   }, [isError, me, router]);
   const toggle = () => setCollapsed((c) => { try { localStorage.setItem('lm.sidebar', c ? '0' : '1'); } catch {} return !c; });
   useEffect(() => {
@@ -52,7 +57,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <Topbar />
         </Suspense>
         <main className="mx-auto max-w-[1600px] px-6 py-7 animate-rise-in">
-          <Suspense>{children}</Suspense>
+          <Suspense>
+            {routeAllowed(pathname, (p: PermissionKey) => !!me.permissions[p]) ? children : (
+              <div className="mx-auto mt-16 max-w-md rounded-lg border border-slate-200 bg-white p-8 text-center shadow-sm">
+                <ShieldOff className="mx-auto h-8 w-8 text-slate-400" />
+                <h1 className="mt-3 text-base font-semibold text-slate-900">This page is not part of your role</h1>
+                <p className="mt-1 text-sm text-slate-500">Your roles do not include access to this area. If you need it for your work, ask an administrator.</p>
+              </div>
+            )}
+          </Suspense>
         </main>
       </div>
     </MeProvider>

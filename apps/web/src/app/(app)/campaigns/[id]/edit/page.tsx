@@ -28,6 +28,7 @@ export default function EditCampaignPage() {
       <CampaignForm
         editing
         initial={initial}
+        context={{ code: c.code, status: c.status, campaignType: c.campaignType, qualificationModel: c.qualificationModel }}
         submitLabel="Save changes"
         onSubmit={async (payload) => {
           const { clientId, status, ...rest } = payload as Record<string, unknown>;

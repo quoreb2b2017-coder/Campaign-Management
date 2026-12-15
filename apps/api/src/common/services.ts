@@ -1,6 +1,8 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { auditLogs, campaignEvents, counters, leadEvents, notifications, type Database } from '@leadsmatics/db';
 import { createHash, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { desc, eq, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 import { waitUntil } from '@vercel/functions';
@@ -184,11 +186,18 @@ export class StorageService implements OnModuleInit {
   }
 
   /** Files land in `{employee id} - {name}/{area}/...`. The original file name is never used as a path. */
-  newKey(owner: { employeeCode: string; fullName: string }, area: string, ext: string) {
+  newKey(owner: { employeeCode: string; fullName: string }, area: string, ext: string): string;
+  /** System files (data-intelligence imports and exports) with no employee owner. */
+  newKey(area: string, ext: string): string;
+  newKey(ownerOrArea: { employeeCode: string; fullName: string } | string, areaOrExt: string, ext?: string) {
+    if (typeof ownerOrArea === 'string') return this.datedKey(`system/${ownerOrArea}`, areaOrExt);
+    return this.datedKey(`${employeeFolderName(ownerOrArea.employeeCode, ownerOrArea.fullName)}/${areaOrExt}`, ext ?? '');
+  }
+
+  private datedKey(folder: string, ext: string) {
     const safeExt = ext.replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase();
     const d = new Date();
-    const folder = employeeFolderName(owner.employeeCode, owner.fullName);
-    return `${folder}/${area}/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${uuidv7()}${safeExt ? '.' + safeExt : ''}`;
+    return `${folder}/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${uuidv7()}${safeExt ? '.' + safeExt : ''}`;
   }
 
   /** Object storage has no empty folders: an employee's folder appears with their first file. */
@@ -203,6 +212,16 @@ export class StorageService implements OnModuleInit {
       body: new Uint8Array(body),
     });
     if (!res.ok) await this.fail(`upload of ${key}`, res);
+  }
+
+  /** Uploads a file that was first written to disk (data-intelligence imports and exports). */
+  async putFile(key: string, filePath: string, contentType: string) {
+    await this.put(key, await readFile(filePath), contentType);
+  }
+
+  /** Readable stream of a stored object, for parsers and downloads. */
+  async getStream(key: string): Promise<Readable> {
+    return Readable.from(await this.get(key));
   }
 
   async get(key: string): Promise<Buffer> {
@@ -279,7 +298,7 @@ export class JobsService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /** The row is already in the table; this only starts processing right away. */
-  async enqueue(name: string) {
+  async enqueue(name: string, _data?: Record<string, unknown>, _jobId?: string, _opts?: unknown) {
     if (!this.queues.has(name)) throw new Error(`No queue registered for ${name}`);
     if (serverless) {
       waitUntil(this.runUntilEmpty().catch((e) => this.log.error(`Job run failed: ${e?.message ?? e}`)));

@@ -4,3 +4,4 @@ export * from './allocation';
 export * from './delivery';
 export * from './metrics';
 export * from './normalize';
+export * from './dice';

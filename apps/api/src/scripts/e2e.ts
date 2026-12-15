@@ -164,7 +164,7 @@ async function main() {
   fd.append('source', 'quore_database');
   const imp = await P('dbx').ok('POST', `/campaigns/${camp.id}/imports`, fd);
   let job: any;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 240; i++) {
     job = await P('dbx').ok('GET', `/imports/${imp.id}`);
     if (['completed', 'failed'].includes(job.status)) break;
     await new Promise((res) => setTimeout(res, 250));
@@ -214,9 +214,26 @@ async function main() {
   const dncLead = queue1[12];
   await P('a1').ok('POST', `/leads/${dncLead.id}/calls`, { disposition: 'do_not_contact', notes: 'Asked never to be called' });
   check(true, 'Do-not-contact recorded and added to the suppression vault');
+  const optOuts = await admin.ok('GET', '/data-intelligence/dnc?source=call_opt_out&pageSize=200');
+  check(optOuts.items.some((e: any) => String(e.reason).includes(dncLead.code) && e.kind === 'phone'), 'Call opt-out also written to the hashed DNC vault (phone and email)');
+  // Pre-call compliance gate: a number added to the DNC vault after assignment can no longer be called.
+  const gated = queue2[9];
+  const gatedRecord = (await admin.ok('GET', `/leads/${gated.id}`)).record;
+  await admin.ok('POST', '/data-intelligence/dnc', { value: gatedRecord.direct_phone, scope: 'global', source: 'national_registry', reason: 'Registry refresh' });
+  const queue2b: any[] = await P('a2').ok('GET', '/calling/queue');
+  check(!queue2b.some((l) => l.id === gated.id), 'A lead whose number joins the DNC vault disappears from the calling queue');
+  const gateCheck = await P('a2').ok('POST', `/leads/${gated.id}/call-check`);
+  check(gateCheck.allowed === false && gateCheck.code === 'DNC', 'Pre-call check refuses the DNC number and closes the lead');
+  const gateCall = await P('a2').req('POST', `/leads/${gated.id}/calls`, { disposition: 'no_answer' });
+  check(gateCall.status === 409 || gateCall.status === 422, 'Logging a call on it is refused');
   for (const l of queue2.slice(4, 8)) await P('a2').ok('POST', `/leads/${l.id}/calls`, { disposition: ['busy', 'voicemail', 'not_interested', 'interested'][queue2.indexOf(l) % 4] as string });
 
   console.log('\n7. QA review');
+  // QA analysts and validators work assigned campaigns only (campaign scope); the campaign manager assigns them.
+  const qaBefore = await P('qa').req('GET', `/campaigns/${camp.id}`);
+  check(qaBefore.status === 403, 'QA analyst cannot open a campaign before being assigned to it');
+  await P('cm').ok('POST', `/campaigns/${camp.id}/members`, { userId: people.qa.id, function: 'qa' });
+  await P('cm').ok('POST', `/campaigns/${camp.id}/members`, { userId: people.val.id, function: 'validation' });
   const qaQueue: any[] = await P('qa').ok('GET', `/qa/queue?campaignId=${camp.id}`);
   check(qaQueue.length === 13, `QA queue holds ${qaQueue.length} submitted leads`);
   const pass = (keys: string[]) => keys.map((key) => ({ key, result: 'pass' }));

@@ -55,6 +55,7 @@ export const users = pgTable(
     passwordHash: text('password_hash'),
     keycloakSubject: text('keycloak_subject'),
     departmentId: uuid('department_id').references(() => departments.id),
+    designation: text('designation'),
     isActive: boolean('is_active').notNull().default(true),
     mustChangePassword: boolean('must_change_password').notNull().default(false),
     failedLogins: integer('failed_logins').notNull().default(0),
@@ -80,6 +81,7 @@ export const roles = pgTable(
     name: text('name').notNull(),
     description: text('description'),
     isSystem: boolean('is_system').notNull().default(false),
+    departmentId: uuid('department_id').references(() => departments.id),
     createdAt: created(),
   },
   (t) => [uniqueIndex('roles_tenant_name_uq').on(t.tenantId, t.name)],
@@ -91,6 +93,20 @@ export const rolePermissions = pgTable(
     roleId: uuid('role_id').notNull().references(() => roles.id, { onDelete: 'cascade' }),
     permissionKey: text('permission_key').notNull(),
     scope: text('scope').notNull().default('global'),
+  },
+  (t) => [primaryKey({ columns: [t.roleId, t.permissionKey] })],
+);
+
+/**
+ * Default grants that `db:sync-roles` has applied to a role. A default grant is applied once: if an administrator
+ * later removes it, the ledger row stays and the sync does not put it back.
+ */
+export const roleSyncLedger = pgTable(
+  'role_sync_ledger',
+  {
+    roleId: uuid('role_id').notNull().references(() => roles.id, { onDelete: 'cascade' }),
+    permissionKey: text('permission_key').notNull(),
+    appliedAt: ts('applied_at').notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.roleId, t.permissionKey] })],
 );
@@ -110,6 +126,7 @@ export const teams = pgTable('teams', {
   name: text('name').notNull(),
   departmentId: uuid('department_id').references(() => departments.id),
   leaderId: uuid('leader_id').references(() => users.id),
+  isActive: boolean('is_active').notNull().default(true),
   createdAt: created(),
 });
 
@@ -148,12 +165,101 @@ export const clients = pgTable(
     country: text('country'),
     accountManagerId: uuid('account_manager_id').references(() => users.id),
     billingEmail: text('billing_email'),
+    primaryContactName: text('primary_contact_name'),
+    primaryContactEmail: text('primary_contact_email'),
+    primaryContactPhone: text('primary_contact_phone'),
+    billingContactName: text('billing_contact_name'),
+    billingContactPhone: text('billing_contact_phone'),
+    commercialTerms: text('commercial_terms'),
     notes: text('notes'),
+    createdBy: uuid('created_by').references(() => users.id),
     status: text('status').notNull().default('active'),
     createdAt: created(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
   (t) => [uniqueIndex('clients_tenant_code_uq').on(t.tenantId, t.code), uniqueIndex('clients_tenant_name_uq').on(t.tenantId, t.name)],
+);
+
+/* ---------------- End clients (brands) and the campaign catalogue ---------------- */
+
+/** A brand an advertiser promotes. Shared across advertisers; never duplicated per agency. */
+export const endClients = pgTable(
+  'end_clients',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    website: text('website'),
+    rootDomain: text('root_domain'),
+    industry: text('industry'),
+    headquartersCountry: text('headquarters_country'),
+    linkedinUrl: text('linkedin_url'),
+    description: text('description'),
+    status: text('status').notNull().default('active'),
+    createdBy: uuid('created_by').notNull().references(() => users.id),
+    createdAt: created(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('end_clients_tenant_code_uq').on(t.tenantId, t.code), index('end_clients_domain_idx').on(t.tenantId, t.rootDomain)],
+);
+
+/** Which advertisers promote which brands (many-to-many). */
+export const advertiserEndClients = pgTable(
+  'advertiser_end_clients',
+  {
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+    clientId: uuid('client_id').notNull().references(() => clients.id),
+    endClientId: uuid('end_client_id').notNull().references(() => endClients.id),
+    status: text('status').notNull().default('active'),
+    note: text('note'),
+    sharedBrandConfirmedBy: uuid('shared_brand_confirmed_by').references(() => users.id),
+    createdBy: uuid('created_by').notNull().references(() => users.id),
+    createdAt: created(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.clientId, t.endClientId] }), index('advertiser_end_clients_brand_idx').on(t.endClientId)],
+);
+
+export const qualificationModels = pgTable(
+  'qualification_models',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+    code: text('code').notNull(),
+    label: text('label').notNull(),
+    description: text('description'),
+    framework: text('framework').notNull(),
+    components: jsonb('components').notNull().default([]),
+    position: integer('position').notNull().default(100),
+    active: boolean('active').notNull().default(true),
+    isSystem: boolean('is_system').notNull().default(false),
+    createdBy: uuid('created_by').references(() => users.id),
+    createdAt: created(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('qualification_models_tenant_code_uq').on(t.tenantId, t.code)],
+);
+
+export const campaignTypes = pgTable(
+  'campaign_types',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+    code: text('code').notNull(),
+    label: text('label').notNull(),
+    description: text('description'),
+    position: integer('position').notNull().default(100),
+    active: boolean('active').notNull().default(true),
+    isSystem: boolean('is_system').notNull().default(false),
+    defaultQualificationModelId: uuid('default_qualification_model_id').references(() => qualificationModels.id),
+    workflow: jsonb('workflow').notNull().default([]),
+    fieldRequirements: jsonb('field_requirements').notNull().default({}),
+    createdBy: uuid('created_by').references(() => users.id),
+    createdAt: created(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('campaign_types_tenant_code_uq').on(t.tenantId, t.code)],
 );
 
 export const insertionOrders = pgTable(
@@ -186,7 +292,18 @@ export const campaigns = pgTable(
     clientId: uuid('client_id').notNull().references(() => clients.id),
     insertionOrderId: uuid('insertion_order_id').references(() => insertionOrders.id),
     externalCampaignId: text('external_campaign_id'),
+    /** Catalogue code at creation time (kept for history and older integrations); `campaignTypeId` is authoritative. */
     type: text('type').notNull(),
+    campaignTypeId: uuid('campaign_type_id').references(() => campaignTypes.id),
+    qualificationModelId: uuid('qualification_model_id').references(() => qualificationModels.id),
+    endClientId: uuid('end_client_id').references(() => endClients.id),
+    advertiserContactName: text('advertiser_contact_name'),
+    advertiserContactEmail: text('advertiser_contact_email'),
+    endClientContactName: text('end_client_contact_name'),
+    endClientContactEmail: text('end_client_contact_email'),
+    suppressionGlobal: boolean('suppression_global').notNull().default(true),
+    suppressionClient: boolean('suppression_client').notNull().default(true),
+    suppressionCampaign: boolean('suppression_campaign').notNull().default(true),
     category: text('category'),
     priority: text('priority').notNull().default('normal'),
     status: text('status').notNull().default('draft'),
@@ -230,6 +347,8 @@ export const campaigns = pgTable(
     uniqueIndex('campaigns_tenant_code_uq').on(t.tenantId, t.code),
     index('campaigns_status_idx').on(t.tenantId, t.status, t.endsOn),
     index('campaigns_client_idx').on(t.clientId),
+    index('campaigns_end_client_idx').on(t.endClientId),
+    index('campaigns_type_idx').on(t.campaignTypeId),
   ],
 );
 
@@ -444,6 +563,8 @@ export const leads = pgTable(
     closeReason: text('close_reason'),
     assignedUserId: uuid('assigned_user_id').references(() => users.id),
     submittedBy: uuid('submitted_by').references(() => users.id),
+    /** QA reviewer this lead is assigned to (null = shared queue). */
+    qaAssigneeId: uuid('qa_assignee_id').references(() => users.id),
     source: text('source').notNull(),
     currentVersionNo: integer('current_version_no').notNull().default(0),
     customData: jsonb('custom_data').notNull().default({}),
@@ -718,18 +839,67 @@ export const auditLogs = pgTable(
   (t) => [index('audit_tenant_time_idx').on(t.tenantId, t.occurredAt), index('audit_entity_idx').on(t.entityType, t.entityId)],
 );
 
-/** Suppression vault: global (client_id null) or per-client emails and domains that must never be delivered. */
+/**
+ * Suppression vault: global (client_id and campaign_id null), per-client or per-campaign emails, domains and phones
+ * that must never be delivered or called. `value` keeps the original scheme (SHA-256 of an email, plain domain);
+ * `match_key` is the keyed HMAC used for emails and phones added since DICE. Entries are deactivated, never deleted.
+ */
 export const suppressions = pgTable(
   'suppressions',
   {
     id: uuid('id').primaryKey(),
     tenantId: uuid('tenant_id').notNull(),
     clientId: uuid('client_id').references(() => clients.id),
+    campaignId: uuid('campaign_id').references(() => campaigns.id),
     kind: text('kind').notNull(),
     value: text('value').notNull(),
+    matchKey: text('match_key'),
+    displayHint: text('display_hint'),
     reason: text('reason'),
+    source: text('source'),
+    jurisdiction: text('jurisdiction'),
+    status: text('status').notNull().default('active'),
+    importId: uuid('import_id'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: created(),
+    deactivatedBy: uuid('deactivated_by').references(() => users.id),
+    deactivatedAt: ts('deactivated_at'),
+    deactivationReason: text('deactivation_reason'),
   },
-  (t) => [index('suppressions_lookup_idx').on(t.tenantId, t.kind, t.value)],
+  (t) => [index('suppressions_lookup_idx').on(t.tenantId, t.kind, t.value), index('suppressions_match_key_idx').on(t.tenantId, t.kind, t.matchKey)],
+);
+
+/* ---------- Access assignment and review ---------- */
+
+/** People assigned to work on a campaign (QA, validation, database, email…), which brings it into their campaign scope. */
+export const campaignMembers = pgTable(
+  'campaign_members',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+    campaignId: uuid('campaign_id').notNull().references(() => campaigns.id),
+    userId: uuid('user_id').notNull().references(() => users.id),
+    function: text('function').notNull(),
+    addedBy: uuid('added_by').notNull().references(() => users.id),
+    addedAt: ts('added_at').notNull().defaultNow(),
+    removedBy: uuid('removed_by').references(() => users.id),
+    removedAt: ts('removed_at'),
+  },
+  (t) => [index('campaign_members_user_idx').on(t.userId), index('campaign_members_campaign_idx').on(t.campaignId)],
+);
+
+/** Periodic access-review decisions: who confirmed that a user's roles are still right. */
+export const accessReviews = pgTable(
+  'access_reviews',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+    userId: uuid('user_id').notNull().references(() => users.id),
+    reviewerId: uuid('reviewer_id').notNull().references(() => users.id),
+    decision: text('decision').notNull(),
+    roles: jsonb('roles').notNull().default([]),
+    note: text('note'),
+    createdAt: created(),
+  },
+  (t) => [index('access_reviews_user_idx').on(t.userId, t.createdAt)],
 );

@@ -20,7 +20,7 @@ function useVisibleNav(): NavItem[] {
   return useMemo(
     () =>
       NAV.filter((n) => !n.anyOf || n.anyOf.some((p) => can(p)))
-        .map((n) => ({ ...n, children: n.children?.filter((c) => !c.perm || can(c.perm)) }))
+        .map((n) => ({ ...n, children: n.children?.filter((c) => !c.perm || (Array.isArray(c.perm) ? c.perm.some((p) => can(p)) : can(c.perm))) }))
         .filter((n) => !n.children || n.children.length > 0),
     [can],
   );
@@ -34,6 +34,12 @@ function isActive(pathname: string, search: string, href: string) {
   if (path === '/reports') return pathname === '/reports';
   if (path === '/distribution') return pathname === '/distribution' && !search.includes('tab=');
   if (path === '/audience') return pathname === '/audience';
+  if (path === '/data-intelligence') return pathname === '/data-intelligence';
+  if (path === '/data-intelligence/projects') return pathname.startsWith('/data-intelligence/projects');
+  if (path === '/data-intelligence/imports') return pathname === '/data-intelligence/imports';
+  if (path === '/data-intelligence/mapping') return pathname.startsWith('/data-intelligence/mapping') || /^\/data-intelligence\/imports\/[0-9a-f-]{36}/.test(pathname);
+  if (path === '/clients') return pathname === '/clients' || pathname.startsWith('/clients/');
+  if (path === '/end-clients') return pathname === '/end-clients' || pathname.startsWith('/end-clients/');
   return pathname === path || pathname.startsWith(path + '/');
 }
 
@@ -61,9 +67,10 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
 
   const sections = useMemo(() => {
     const out: Array<{ name: string; items: NavItem[] }> = [];
+    // One group per section name, in order of first appearance, even when its items are not next to each other.
     for (const n of nav) {
-      const last = out[out.length - 1];
-      if (last && last.name === n.section) last.items.push(n);
+      const sec = out.find((s) => s.name === n.section);
+      if (sec) sec.items.push(n);
       else out.push({ name: n.section, items: [n] });
     }
     return out;
