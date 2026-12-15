@@ -278,13 +278,64 @@ async function* csvRows(stream: Readable, encoding: string, delimiter: string): 
   }
 }
 
-async function* xlsxRows(stream: Readable, sheetName: string | null): AsyncGenerator<string[]> {
+/** Workbooks up to this size are loaded whole; larger ones are streamed so memory stays bounded. */
+const XLSX_FULL_LOAD_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Rows of one sheet as text. ExcelJS's streaming reader depends on the order of the parts inside the zip: when
+ * worksheets come before xl/workbook.xml it cannot name them, and under load it can drop all but the first sheet.
+ * Loading the workbook whole has neither problem, so every file up to XLSX_FULL_LOAD_BYTES is read that way.
+ */
+async function* xlsxRows(stream: Readable, sheetName: string | null, sheetNames: string[]): AsyncGenerator<string[]> {
+  const it = stream[Symbol.asyncIterator]();
+  const head: Buffer[] = [];
+  let size = 0;
+  let ended = false;
+  while (size <= XLSX_FULL_LOAD_BYTES) {
+    const next = await it.next();
+    if (next.done) {
+      ended = true;
+      break;
+    }
+    const chunk = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
+    head.push(chunk);
+    size += chunk.length;
+  }
+  if (ended) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.concat(head) as unknown as ArrayBuffer);
+    const ws = sheetName ? wb.worksheets.find((w) => w.name === sheetName) : wb.worksheets[0];
+    if (!ws) return;
+    const rows: string[][] = [];
+    ws.eachRow((row) => rows.push((row.values as ExcelJS.CellValue[]).slice(1).map(cellText)));
+    yield* rows;
+    return;
+  }
+  const rest = Readable.from(
+    (async function* () {
+      yield* head;
+      for (let n = await it.next(); !n.done; n = await it.next()) yield n.value;
+    })(),
+  );
+  yield* xlsxStreamRows(rest, sheetName, sheetNames);
+}
+
+async function* xlsxStreamRows(stream: Readable, sheetName: string | null, sheetNames: string[]): AsyncGenerator<string[]> {
   const reader = new ExcelJS.stream.xlsx.WorkbookReader(stream, { sharedStrings: 'cache', hyperlinks: 'ignore', styles: 'ignore', worksheets: 'emit', entries: 'emit' });
+  // ExcelJS 4.4 crashes ("reading 'sheets'") when a worksheet comes before xl/workbook.xml in the zip, as in files
+  // written by ExcelJS and some other tools. An empty model until the workbook part is parsed avoids that.
+  const r = reader as unknown as { model?: { sheets?: unknown[] } };
+  if (!r.model) r.model = { sheets: [] };
+  // Position of the wanted sheet in workbook order (1-based), as listed by detectFile.
+  const wantedNo = sheetName ? sheetNames.indexOf(sheetName) + 1 : 1;
   let index = 0;
   for await (const ws of reader) {
     index++;
-    const name = (ws as unknown as { name?: string }).name;
-    const wanted = sheetName ? name === sheetName : index === 1;
+    const { name, id } = ws as unknown as { name?: string; id?: number | string };
+    // Once xl/workbook.xml is read, sheets carry their real names. Before that they are only known by their file
+    // number (xl/worksheets/sheetN.xml), which follows workbook order in the files that are written that way.
+    const named = (r.model?.sheets?.length ?? 0) > 0;
+    const wanted = named ? (sheetName ? name === sheetName : index === 1) : Number(id) === wantedNo;
     for await (const row of ws as unknown as AsyncIterable<ExcelJS.Row>) {
       if (!wanted) continue;
       const vals = (row.values as ExcelJS.CellValue[]).slice(1).map(cellText);
@@ -350,7 +401,7 @@ export async function openTable(open: () => Promise<Readable>, det: Detection, s
     })();
     return { headers, hasHeaderRow: true, rows };
   }
-  const gen = det.format === 'xlsx' ? xlsxRows(await open(), sheetName) : csvRows(await open(), det.encoding ?? 'utf-8', det.delimiter ?? ',');
+  const gen = det.format === 'xlsx' ? xlsxRows(await open(), sheetName, det.sheetNames) : csvRows(await open(), det.encoding ?? 'utf-8', det.delimiter ?? ',');
   const first = await gen.next();
   if (first.done) return { headers: [], hasHeaderRow: true, rows: (async function* () {})() };
   const hasHeaderRow = looksLikeHeader(first.value);

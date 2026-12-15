@@ -1,13 +1,20 @@
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { DATA_QUEUES, DataJobType } from '@leadsmatics/contracts';
-import { dataJobEvents, dataJobs, Database } from '@leadsmatics/db';
+import { dataJobEvents, dataJobs, Database, poolConfig, sessionUrl } from '@leadsmatics/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import type { Pool, PoolClient } from 'pg';
+import { Client } from 'pg';
 import { uuidv7 } from 'uuidv7';
 import { config } from '../../config';
 import { DB, rows } from '../../common/db';
 import { AppError } from '../../common/http';
 import { audit, JobsService } from '../../common/services';
+
+type SlotClient = Client & { __slot?: number };
+/**
+ * Advisory-lock key of a tenant's processing slot. The "v2" keeps these apart from the older "dice:" keys, which
+ * were taken through the transaction pooler and can still be held on its shared connections.
+ */
+const slotKey = (tenantId: string, slot: number) => `dice-slot-v2:${tenantId}:${slot}`;
 
 export type DataJob = typeof dataJobs.$inferSelect;
 
@@ -111,32 +118,37 @@ export class DataJobService implements OnModuleInit {
 
   /**
    * Per-tenant concurrency: a job holds one of N advisory-lock slots for its tenant on a dedicated connection.
-   * Locks are released when the connection ends, so a crashed worker never leaves a slot taken.
+   * Locks are released when the connection ends, so a crashed worker never leaves a slot taken. The connection
+   * goes through the session pooler (see sessionUrl), because behind Supabase's transaction pooler the lock could be
+   * left on a shared server connection and the slot would stay taken. If the process dies, the connection closes and
+   * Postgres releases the lock.
    */
-  private async acquireSlot(tenantId: string): Promise<PoolClient | null> {
-    const pool = (this.db as unknown as { $client: Pool }).$client;
+  private async acquireSlot(tenantId: string): Promise<SlotClient | null> {
     const deadline = Date.now() + 30 * 60_000;
+    const { connectionString, ssl } = poolConfig(sessionUrl(), 1);
     while (Date.now() < deadline) {
-      const client = await pool.connect();
+      const client: SlotClient = new Client({ connectionString, ssl, connectionTimeoutMillis: 15_000, keepAlive: true });
+      client.on('error', (e) => this.log.warn(`Slot connection error: ${e.message}`));
+      await client.connect();
       for (let i = 0; i < config.dice.tenantConcurrency; i++) {
-        const r = await client.query('select pg_try_advisory_lock(hashtext($1)) ok', [`dice:${tenantId}:${i}`]);
+        const r = await client.query('select pg_try_advisory_lock(hashtext($1)) ok', [slotKey(tenantId, i)]);
         if (r.rows[0].ok) {
-          (client as PoolClient & { __slot?: number }).__slot = i;
+          client.__slot = i;
           return client;
         }
       }
-      client.release();
+      await client.end().catch(() => undefined);
       await new Promise((r) => setTimeout(r, 2000));
     }
     return null;
   }
 
-  private async releaseSlot(client: PoolClient | null, tenantId: string) {
+  private async releaseSlot(client: SlotClient | null, tenantId: string) {
     if (!client) return;
     try {
-      await client.query('select pg_advisory_unlock(hashtext($1))', [`dice:${tenantId}:${(client as PoolClient & { __slot?: number }).__slot ?? 0}`]);
+      await client.query('select pg_advisory_unlock(hashtext($1))', [slotKey(tenantId, client.__slot ?? 0)]);
     } finally {
-      client.release();
+      await client.end().catch(() => undefined);
     }
   }
 
@@ -153,7 +165,7 @@ export class DataJobService implements OnModuleInit {
     const proc = this.processors.get(job.type);
     if (!proc) throw new Error(`No processor for data job type ${job.type}`);
     const attempt = job.attempts;
-    let slot: Awaited<ReturnType<DataJobService['acquireSlot']>> = null;
+    let slot: SlotClient | null = null;
     try {
       slot = await this.acquireSlot(job.tenantId);
       if (!slot) throw new Error('Timed out waiting for a processing slot for this tenant');

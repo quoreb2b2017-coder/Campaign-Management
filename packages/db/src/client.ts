@@ -68,6 +68,20 @@ export function createDb(url = process.env.DATABASE_URL, max = Number(process.en
   return { db, pool };
 }
 
+/**
+ * A URL whose connections are real, dedicated Postgres sessions, for session state such as advisory locks.
+ * Supabase's transaction pooler (port 6543) hands the same server connection to different clients, so a lock taken
+ * there can stay behind after the unlock runs elsewhere. Its session pooler (port 5432) keeps one server connection
+ * per client connection, and closing that connection releases the lock.
+ */
+export function sessionUrl(url = process.env.DATABASE_URL) {
+  if (process.env.DATABASE_MIGRATION_URL) return process.env.DATABASE_MIGRATION_URL;
+  if (!url) throw new Error('DATABASE_URL is not set');
+  const u = new URL(url);
+  if (u.hostname.endsWith('.pooler.supabase.com') && u.port === '6543') u.port = '5432';
+  return u.toString();
+}
+
 /** Migrations and seeding want a direct (non-pooled) connection; on Supabase that is a different URL. */
 export function migrationUrl() {
   return process.env.DATABASE_MIGRATION_URL || process.env.DATABASE_URL;
